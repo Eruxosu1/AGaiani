@@ -26,7 +26,7 @@ README.md, GITHUB_WORKFLOW.md   вход и процесс работы с git/�
 CHANGELOG.md                    что менялось
 docs/                           документация (00..08), исходное ТЗ
 tools/mohs2/                    сканер папки MOHS2, аудит карточки персонажа
-tools/clip/                     PNG-кадры -> видео с прозрачностью, проверка альфы
+tools/clip/                     PNG-кадры -> видео с прозрачностью, клипы библиотеки, наложение на ролик
 aibridge/                       заготовка C#-плагина для Studio (этап D)
 character/                      карточки персонажей (только SFW)
 scripts/                        PowerShell: init-repo, apply-patch, автосинхронизация

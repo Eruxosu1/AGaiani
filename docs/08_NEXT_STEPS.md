@@ -75,6 +75,14 @@ ffmpeg -y -i "<промо_ролик>.mp4" -stream_loop -1 -c:v libvpx-vp9 -i re
 ```
 Ани окажется в правом нижнем углу промо-ролика. Размер и положение меняются в `scale=` и `overlay=`.
 
+То же готовым инструментом `tools/clip/compose_short.py` (сам подставляет `libvpx-vp9`, зацикливает клип, сохраняет звук ролика):
+```powershell
+python tools\clip\compose_short.py "<промо_ролик>.mp4" --clip idle --out renders\first_short.mp4
+python tools\clip\compose_short.py "<промо_ролик>.mp4" --clip wave --pos bl --width 600 --start 1.5 --fade 0.4 --out renders\s2.mp4
+python tools\clip\compose_short.py "<промо_ролик>.mp4" --clip idle --out x.mp4 --dry-run   # только показать команду ffmpeg
+```
+Позиции `--pos`: br, bl, bc, tr, tl, c. `--start` и `--fade` задают появление Ани через N секунд и плавность.
+
 ## Шаг 7. Сохранить прогресс
 - `renders\library\` в git не попадает (большие файлы): скопируйте её на другой диск.
 - Обновите `docs/02_STATE.md` (что снято, какие результаты шва, принятый образ) и отметьте чекбоксы в `docs/01_PLAN.md`. Автосинхронизация отправит изменения на GitHub (раз в 10 минут).
