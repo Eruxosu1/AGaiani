@@ -1,0 +1,112 @@
+# -*- coding: utf-8 -*-
+"""Клиент AniBridge: отправляет команды в плагин (или в mock_server) и ведёт журнал сессии.
+
+    with AniClient(log_path="renders/sessions/s1.jsonl") as ani:
+        print(ani.ping())
+        ani.set_mouth_open(0, 0.5)
+
+Журнал (JSONL): каждая команда, ответ и время. Это сырьё для обучения и разбора ошибок.
+"""
+import json
+import os
+import socket
+import time
+
+from tools.bridge import protocol
+
+
+class BridgeError(RuntimeError):
+    pass
+
+
+class AniClient:
+    def __init__(self, host="127.0.0.1", port=protocol.PORT, timeout=10.0, log_path=None, validate=True):
+        self.host, self.port, self.timeout = host, port, timeout
+        self.log_path, self.validate = log_path, validate
+        self._sock = None
+        self._file = None
+        self._id = 0
+
+    def connect(self):
+        self._sock = socket.create_connection((self.host, self.port), timeout=self.timeout)
+        self._file = self._sock.makefile("rwb")
+        return self
+
+    def close(self):
+        for o in (self._file, self._sock):
+            try:
+                if o:
+                    o.close()
+            except OSError:
+                pass
+        self._file = self._sock = None
+
+    def __enter__(self):
+        return self.connect()
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def _log(self, rec):
+        if not self.log_path:
+            return
+        os.makedirs(os.path.dirname(os.path.abspath(self.log_path)), exist_ok=True)
+        with open(self.log_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+    def call(self, cmd, **args):
+        if self._file is None:
+            raise BridgeError("нет соединения: вызовите connect() или используйте with")
+        if self.validate:
+            errs = protocol.validate(cmd, args)
+            if errs:
+                raise BridgeError("; ".join(errs))
+        self._id += 1
+        req = {"id": self._id, "cmd": cmd}
+        req.update(args)
+        t0 = time.time()
+        self._file.write((json.dumps(req, ensure_ascii=False) + "\n").encode("utf-8"))
+        self._file.flush()
+        line = self._file.readline()
+        if not line:
+            raise BridgeError("соединение закрыто плагином")
+        resp = json.loads(line.decode("utf-8"))
+        self._log({"t": t0, "dt": round(time.time() - t0, 4), "req": req, "resp": resp})
+        if resp.get("id") != self._id:
+            raise BridgeError(f"id ответа {resp.get('id')} не совпал с запросом {self._id}")
+        if not resp.get("ok"):
+            raise BridgeError(resp.get("error", "ошибка без текста"))
+        return resp.get("result")
+
+    # удобные обёртки
+    def ping(self):
+        return self.call("ping")
+
+    def introspect(self, target, filter=None, limit=None):
+        a = {"target": target}
+        if filter:
+            a["filter"] = filter
+        if limit:
+            a["limit"] = limit
+        return self.call("introspect", **a)
+
+    def list_chars(self):
+        return self.call("list_chars")
+
+    def set_mouth_open(self, char, value):
+        return self.call("set_mouth_open", char=char, value=float(value))
+
+    def set_expression(self, char, eyebrow=None, eyes=None, mouth=None):
+        a = {"char": char}
+        for k, v in (("eyebrow", eyebrow), ("eyes", eyes), ("mouth", mouth)):
+            if v is not None:
+                a[k] = v
+        return self.call("set_expression", **a)
+
+    def render_frame(self, path, width=None, height=None):
+        a = {"path": path}
+        if width:
+            a["width"] = width
+        if height:
+            a["height"] = height
+        return self.call("render_frame", **a)

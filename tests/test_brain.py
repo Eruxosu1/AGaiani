@@ -1,0 +1,123 @@
+import json
+import math
+import struct
+import wave
+
+import pytest
+
+from tools.bridge.client import AniClient
+from tools.bridge.mock_server import start_in_thread
+from tools.brain import director, executor, lipsync
+
+EMO = {"neutral": {"eyebrow": None, "eyes": None, "mouth": None},
+       "happy": {"eyebrow": 1, "eyes": 2, "mouth": 3}}
+GEST = ["wave", "point"]
+
+
+def make_wav(path, segs, sr=16000):
+    """segs: [(секунды, амплитуда 0..1)] -> синус 220 Гц нужной громкости."""
+    data = []
+    for sec, amp in segs:
+        for i in range(int(sec * sr)):
+            data.append(int(32767 * amp * math.sin(2 * math.pi * 220 * i / sr)))
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(sr)
+        w.writeframes(struct.pack("<%dh" % len(data), *data))
+
+
+def test_lipsync_open_on_sound_closed_on_silence(tmp_path):
+    p = tmp_path / "v.wav"
+    make_wav(p, [(0.5, 0.0), (0.5, 0.8), (0.5, 0.0)])
+    c = lipsync.wav_to_mouth(str(p), fps=30)
+    assert abs(len(c) - 45) <= 1
+    assert max(c[:10]) < 0.05           # тишина: рот закрыт
+    assert min(c[18:29]) > 0.5         # звук: рот открыт
+    assert c[-1] < 0.1                  # снова тишина
+    assert all(0.0 <= v <= 1.0 for v in c)
+
+
+def test_lipsync_all_silent(tmp_path):
+    p = tmp_path / "s.wav"
+    make_wav(p, [(0.3, 0.0)])
+    assert set(lipsync.wav_to_mouth(str(p))) == {0.0}
+
+
+def test_extract_json_variants():
+    assert director.extract_json('текст ```json\n{"a": 1}\n``` ещё') == {"a": 1}
+    with pytest.raises(director.ScriptError):
+        director.extract_json("нет json")
+    with pytest.raises(director.ScriptError):
+        director.extract_json('{"a": ')
+
+
+def test_validate_script_rejects_bad():
+    ok = {"say": "Привет", "actions": [{"t": 0, "do": "emotion", "name": "happy"}]}
+    assert director.validate_script(ok, EMO, GEST)["actions"][0]["name"] == "happy"
+    for bad in (
+        {"say": "x", "actions": [{"t": 0, "do": "emotion", "name": "rage"}]},
+        {"say": "x", "actions": [{"t": 1, "do": "gesture", "name": "wave"}, {"t": 0.5, "do": "look", "mode": "none"}]},
+        {"say": "x", "actions": [{"t": 0, "do": "fly"}]},
+        {"say": "x" * 1000, "actions": []},
+        {"say": "x", "actions": [{"t": 0, "do": "pause", "seconds": 99}]},
+        {"say": "x", "actions": [{"t": 0, "do": "invoke", "name": "x"}]},   # LLM не может звать произвольное
+    ):
+        with pytest.raises(director.ScriptError):
+            director.validate_script(bad, EMO, GEST)
+
+
+def test_director_retries_then_succeeds():
+    answers = iter(["не json", json.dumps({"say": "Привет", "actions": [{"t": 0, "do": "gesture", "name": "wave"}]})])
+    seen = []
+
+    def backend(prompt):
+        seen.append(prompt)
+        return next(answers)
+
+    d = director.Director(backend, EMO, GEST)
+    s = d.plan("новая фигурка")
+    assert s["actions"][0]["name"] == "wave"
+    assert len(seen) == 2 and "отклонён" in seen[1]
+
+
+def test_director_gives_up():
+    d = director.Director(lambda p: "мусор", EMO, GEST, retries=1)
+    with pytest.raises(director.ScriptError):
+        d.plan("x")
+
+
+def test_timeline_and_warnings():
+    script = {"say": "", "actions": [{"t": 0.0, "do": "emotion", "name": "happy"},
+                                     {"t": 0.1, "do": "emotion", "name": "neutral"},
+                                     {"t": 0.2, "do": "gesture", "name": "wave"}]}
+    frames, warns = executor.build_timeline(script, 10, [0.0, 0.5, 1.0, 0.2], EMO)
+    assert frames[0][0] == {"cmd": "set_expression", "eyebrow": 1, "eyes": 2, "mouth": 3}
+    assert [c["value"] for f in frames for c in f if c["cmd"] == "set_mouth_open"] == [0.0, 0.5, 1.0, 0.2]
+    assert any("neutral" in w for w in warns) and any("wave" in w for w in warns)
+
+
+def test_emotions_file_loads_and_is_uncalibrated():
+    emo = executor.load_emotions()
+    assert {"neutral", "happy", "surprised"} <= set(emo)
+    assert all(v is None for e in emo.values() for v in e.values())
+
+
+def test_end_to_end_with_mock(tmp_path):
+    wav = tmp_path / "v.wav"
+    make_wav(wav, [(0.2, 0.0), (0.4, 0.7)])
+    mouth = lipsync.wav_to_mouth(str(wav), fps=10)
+    script = director.validate_script(
+        {"say": "Привет", "actions": [{"t": 0, "do": "emotion", "name": "happy"}]}, EMO, GEST)
+    frames, _ = executor.build_timeline(script, 10, mouth, EMO)
+    srv, _ = start_in_thread(0)
+    try:
+        with AniClient(port=srv.port) as c:
+            n = executor.run_frames(c, 0, frames, out_dir=str(tmp_path / "fr"), width=16, height=16)
+        assert n == len(mouth)
+        assert srv.state.chars[0]["expression"]["mouth"] == 3
+        assert srv.state.frames == n
+        assert len(list((tmp_path / "fr").glob("*.png"))) == n
+    finally:
+        srv.shutdown()
+        srv.server_close()

@@ -37,7 +37,7 @@ WebM/MOV с прозрачностью + аудио
 | Раздача в соцсети | tgKAI (animagross) | этап C |
 
 ## Черновик протокола AniBridge (этап D)
-Плагин слушает локальный WebSocket (только 127.0.0.1), принимает JSON-команды:
+Плагин слушает локальный TCP-порт 127.0.0.1:37201 (по строке JSON на команду, вместо WebSocket, решение D7; актуальный список команд в `tools/bridge/protocol.py` и `docs/09_AUTONOMY.md`). Исходный набросок команд:
 ```json
 {"id": "c1", "type": "load_scene", "scene": "ani_idle.png"}
 {"id": "c2", "type": "say", "audio": "renders/c2/voice.wav", "emotion": "happy", "gesture": "wave"}

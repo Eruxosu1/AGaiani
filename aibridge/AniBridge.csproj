@@ -1,27 +1,19 @@
-<!-- ЗАГОТОВКА (этап D). Не собиралась и не проверялась: нужен .NET SDK (не Runtime). -->
+<!-- Не собиралось в среде разработки (нет .NET). Сборка и установка: scripts\build-plugin.ps1 (сам найдёт DLL игры). -->
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net46</TargetFramework>
     <AssemblyName>AniBridge</AssemblyName>
     <LangVersion>latest</LangVersion>
-    <!-- корень MOHS2; можно переопределить: dotnet build -p:GamePath=E:\path\MOHS2 -->
     <GamePath Condition="'$(GamePath)'==''">E:\uTorria\Downloads\MOHS2</GamePath>
+    <!-- пути к DLL: build-plugin.ps1 находит их сам и передаёт через -p:BepInExDll=... -p:UnityCoreDll=... -->
+    <BepInExDll Condition="'$(BepInExDll)'==''">$(GamePath)\Mods\[plugs]BepInEx\BepInEx\core\BepInEx.dll</BepInExDll>
+    <UnityCoreDll Condition="'$(UnityCoreDll)'==''">$(GamePath)\Data\StudioNEOV2_Data\Managed\UnityEngine.CoreModule.dll</UnityCoreDll>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
   </ItemGroup>
   <ItemGroup>
-    <Reference Include="BepInEx">
-      <HintPath>$(GamePath)\Mods\[plugs]BepInEx\BepInEx\core\BepInEx.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="UnityEngine.CoreModule">
-      <HintPath>$(GamePath)\Data\StudioNEOV2_Data\Managed\UnityEngine.CoreModule.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="Assembly-CSharp">
-      <HintPath>$(GamePath)\Data\StudioNEOV2_Data\Managed\Assembly-CSharp.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
+    <Reference Include="BepInEx"><HintPath>$(BepInExDll)</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.CoreModule"><HintPath>$(UnityCoreDll)</HintPath><Private>false</Private></Reference>
   </ItemGroup>
 </Project>

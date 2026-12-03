@@ -1,0 +1,202 @@
+// Доступ к объектам игры через отражение: плагин компилируется без ссылки на Assembly-CSharp
+// и не ломается от версии игры. Все вызовы идут только из главного потока Unity (см. Plugin.Update).
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Text.RegularExpressions;
+
+namespace AniBridge
+{
+    public static class Reflect
+    {
+        const BindingFlags All = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
+
+        public static Type FindType(string name)
+        {
+            foreach (var a in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                Type t = null;
+                try { t = a.GetType(name, false); } catch { }
+                if (t != null) return t;
+            }
+            foreach (var a in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                Type[] types;
+                try { types = a.GetTypes(); }
+                catch (ReflectionTypeLoadException e) { types = e.Types.Where(x => x != null).ToArray(); }
+                catch { continue; }
+                foreach (var t in types) if (t.Name == name) return t;
+            }
+            return null;
+        }
+
+        public static List<object> Introspect(string target, string filter, int limit)
+        {
+            var t = FindType(target);
+            if (t == null) throw new Exception("тип не найден: " + target);
+            var res = new List<object>();
+            foreach (var m in t.GetMembers(All).OrderBy(x => x.Name))
+            {
+                if (filter != null && m.Name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                string kind, sig;
+                var mi = m as MethodInfo;
+                var fi = m as FieldInfo;
+                var pi = m as PropertyInfo;
+                if (mi != null)
+                {
+                    if (mi.IsSpecialName) continue; // get_/set_ показываем через свойства
+                    kind = "method";
+                    sig = mi.ReturnType.Name + " (" + string.Join(", ", mi.GetParameters().Select(p => p.ParameterType.Name + " " + p.Name).ToArray()) + ")";
+                }
+                else if (fi != null) { kind = "field"; sig = fi.FieldType.Name; }
+                else if (pi != null) { kind = "property"; sig = pi.PropertyType.Name + (pi.CanWrite ? " get/set" : " get"); }
+                else continue;
+                res.Add(new Dictionary<string, object> {
+                    { "kind", kind }, { "name", m.Name }, { "sig", sig }, { "declaring", m.DeclaringType != null ? m.DeclaringType.Name : null } });
+                if (res.Count >= limit) break;
+            }
+            return res;
+        }
+
+        // ----- объекты Studio -----
+        public static object StudioObjects()
+        {
+            var st = FindType("Studio.Studio");
+            if (st == null) throw new Exception("Studio.Studio не найден: плагин запущен не в StudioNEOV2?");
+            object inst = GetMember(null, st, "Instance");
+            if (inst == null) throw new Exception("Studio.Studio.Instance пока null (сцена не загружена)");
+            return GetMember(inst, null, "dicObjectCtrl");
+        }
+
+        public static List<KeyValuePair<int, object>> Chars()
+        {
+            var res = new List<KeyValuePair<int, object>>();
+            var dic = StudioObjects() as IDictionary;
+            if (dic == null) throw new Exception("dicObjectCtrl не словарь");
+            foreach (DictionaryEntry e in dic)
+                if (e.Value != null && e.Value.GetType().Name == "OCIChar") res.Add(new KeyValuePair<int, object>(Convert.ToInt32(e.Key), e.Value));
+            return res;
+        }
+
+        public static string CharName(object oci)
+        {
+            try { return Convert.ToString(Resolve(oci, "treeNodeObject.textName")); } catch { return null; }
+        }
+
+        /// path: "char:<ключ>" (OCIChar) или "chactrl:<ключ>" (ChaControl = OCIChar.charInfo), далее .члены.
+        public static object ResolvePath(string path)
+        {
+            var m = Regex.Match(path, @"^(char|chactrl):(\d+)((?:\..+)?)$");
+            if (!m.Success) throw new Exception("путь должен начинаться с char:<ключ> или chactrl:<ключ>");
+            int key = int.Parse(m.Groups[2].Value);
+            object oci = null;
+            foreach (var kv in Chars()) if (kv.Key == key) oci = kv.Value;
+            if (oci == null) throw new Exception("нет персонажа с ключом " + key);
+            object cur = oci;
+            if (m.Groups[1].Value == "chactrl") cur = GetMember(oci, null, "charInfo");
+            string rest = m.Groups[3].Value;
+            return rest.Length > 1 ? Resolve(cur, rest.Substring(1)) : cur;
+        }
+
+        public static object Resolve(object obj, string dotted)
+        {
+            object cur = obj;
+            foreach (var part in dotted.Split('.'))
+            {
+                if (cur == null) throw new Exception("null на пути перед " + part);
+                var im = Regex.Match(part, @"^(\w+)\[(\d+)\]$");
+                if (im.Success)
+                {
+                    cur = GetMember(cur, null, im.Groups[1].Value);
+                    var list = cur as IList;
+                    if (list == null) throw new Exception(im.Groups[1].Value + " не список");
+                    cur = list[int.Parse(im.Groups[2].Value)];
+                }
+                else cur = GetMember(cur, null, part);
+            }
+            return cur;
+        }
+
+        public static object GetMember(object obj, Type staticType, string name)
+        {
+            var t = obj != null ? obj.GetType() : staticType;
+            for (var tt = t; tt != null; tt = tt.BaseType)
+            {
+                var f = tt.GetField(name, All | BindingFlags.DeclaredOnly);
+                if (f != null) return f.GetValue(f.IsStatic ? null : obj);
+                var p = tt.GetProperty(name, All | BindingFlags.DeclaredOnly);
+                if (p != null && p.GetIndexParameters().Length == 0) return p.GetValue(obj != null && !p.GetGetMethod(true).IsStatic ? obj : null, null);
+            }
+            throw new Exception("нет члена " + name + " у " + t.Name);
+        }
+
+        public static void SetMember(object obj, string name, object value)
+        {
+            for (var tt = obj.GetType(); tt != null; tt = tt.BaseType)
+            {
+                var f = tt.GetField(name, All | BindingFlags.DeclaredOnly);
+                if (f != null) { f.SetValue(f.IsStatic ? null : obj, Conv(value, f.FieldType)); return; }
+                var p = tt.GetProperty(name, All | BindingFlags.DeclaredOnly);
+                if (p != null && p.CanWrite) { p.SetValue(obj, Conv(value, p.PropertyType), null); return; }
+            }
+            throw new Exception("нет записываемого члена " + name + " у " + obj.GetType().Name);
+        }
+
+        public static void SetPath(string path, object value)
+        {
+            int dot = path.LastIndexOf('.');
+            if (dot < 0 || path.IndexOf(':') > dot) throw new Exception("для записи нужен путь до члена, например chactrl:0.имя");
+            object owner = ResolvePath(path.Substring(0, dot));
+            SetMember(owner, path.Substring(dot + 1), value);
+        }
+
+        public static object Invoke(object obj, string method, IList<object> args)
+        {
+            args = args ?? new List<object>();
+            Exception last = null;
+            for (var tt = obj.GetType(); tt != null; tt = tt.BaseType)
+            {
+                foreach (var m in tt.GetMethods(All | BindingFlags.DeclaredOnly))
+                {
+                    if (m.Name != method) continue;
+                    var ps = m.GetParameters();
+                    if (ps.Length < args.Count || ps.Skip(args.Count).Any(p => !p.IsOptional)) continue;
+                    try
+                    {
+                        var call = new object[ps.Length];
+                        for (int i = 0; i < ps.Length; i++)
+                            call[i] = i < args.Count ? Conv(args[i], ps[i].ParameterType) : ps[i].DefaultValue;
+                        return m.Invoke(m.IsStatic ? null : obj, call);
+                    }
+                    catch (Exception e) { last = e is TargetInvocationException && e.InnerException != null ? e.InnerException : e; }
+                }
+            }
+            throw new Exception(last != null ? "вызов " + method + " не удался: " + last.Message : "нет метода " + method + " с " + args.Count + " арг.");
+        }
+
+        public static object Conv(object v, Type t)
+        {
+            if (v == null) return null;
+            if (t.IsInstanceOfType(v)) return v;
+            if (t.IsEnum) return v is string ? Enum.Parse(t, (string)v, true) : Enum.ToObject(t, Convert.ToInt64(v));
+            var u = Nullable.GetUnderlyingType(t);
+            if (u != null) return Conv(v, u);
+            return Convert.ChangeType(v, t, System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        /// Результат -> то, что умеет сериализовать MiniJson (без циклов и гигантов).
+        public static object ToJsonable(object o, int depth = 0)
+        {
+            if (o == null || o is bool || o is string || o is int || o is long || o is double || o is float || o is short || o is byte) return o;
+            if (o.GetType().IsEnum) return o.ToString();
+            if (depth < 2 && !(o is IDictionary))
+            {
+                var en = o as IEnumerable;
+                if (en != null) return en.Cast<object>().Take(200).Select(x => ToJsonable(x, depth + 1)).ToList();
+            }
+            return new Dictionary<string, object> { { "type", o.GetType().Name }, { "str", o.ToString() } };
+        }
+    }
+}

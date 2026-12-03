@@ -1,0 +1,145 @@
+# -*- coding: utf-8 -*-
+"""
+Протокол AniBridge v1: описание команд, проверка аргументов, каталог для нейросети.
+
+Транспорт: TCP 127.0.0.1:37201, одна строка = один JSON (NDJSON, в конце \n).
+Запрос:  {"id": 1, "cmd": "set_mouth_open", "char": 0, "value": 0.6}
+Ответ:   {"id": 1, "ok": true, "result": {...}}  или  {"id": 1, "ok": false, "error": "..."}
+
+status команды:
+  "core"    - реализована в плагине (C#) и работает через отражение (reflection), не зависит от версий игры
+  "planned" - будет реализована в плагине после исследования API (tools/bridge/probe_api.py);
+              пока её умеет только mock_server.py, чтобы отлаживать «мозг» без игры
+"""
+PORT = 37201
+VERSION = 1
+
+_NUM = ("int", "float")
+
+
+def _a(type_, required=False, doc="", **kw):
+    d = {"type": type_, "required": required, "doc": doc}
+    d.update(kw)
+    return d
+
+
+COMMANDS = {
+    "ping": {"status": "core", "doc": "Проверка связи, версия плагина и Unity.", "args": {}},
+    "introspect": {
+        "status": "core",
+        "doc": "Список методов, свойств и полей типа игры (для самообучения: что можно крутить).",
+        "args": {
+            "target": _a("str", True, "имя типа, например ChaControl, OCIChar, Studio.Studio"),
+            "filter": _a("str", False, "подстрока в имени члена, без учёта регистра"),
+            "limit": _a("int", False, "максимум записей (по умолчанию 200)", min=1, max=2000),
+        },
+    },
+    "list_chars": {"status": "core", "doc": "Персонажи в сцене Studio (ключ, имя).", "args": {}},
+    "get_member": {
+        "status": "core",
+        "doc": "Прочитать поле/свойство по пути, например path='chactrl:3.fileStatus.mouthPtn'.",
+        "args": {"path": _a("str", True, "char:<ключ> или chactrl:<ключ>, затем .члены через точку")},
+    },
+    "set_member": {
+        "status": "core",
+        "doc": "Записать поле/свойство по пути (числа, bool, строки).",
+        "args": {"path": _a("str", True), "value": _a("any", True)},
+    },
+    "invoke": {
+        "status": "core",
+        "doc": "Вызвать метод по пути, например path='chactrl:3', method='ChangeMouthPtn', args=[2, true].",
+        "args": {"path": _a("str", True), "method": _a("str", True), "args": _a("list", False)},
+    },
+    "set_expression": {
+        "status": "planned",
+        "doc": "Шаблоны лица: брови, глаза, рот (номера из игры).",
+        "args": {"char": _a("int", True, min=0), "eyebrow": _a("int", False, min=0),
+                 "eyes": _a("int", False, min=0), "mouth": _a("int", False, min=0)},
+    },
+    "set_mouth_open": {
+        "status": "planned",
+        "doc": "Открытие рта 0..1 (для синхронизации с голосом).",
+        "args": {"char": _a("int", True, min=0), "value": _a("float", True, min=0.0, max=1.0)},
+    },
+    "set_blink": {
+        "status": "planned", "doc": "Автоматическое моргание вкл/выкл.",
+        "args": {"char": _a("int", True, min=0), "enabled": _a("bool", True)},
+    },
+    "set_look": {
+        "status": "planned", "doc": "Взгляд: режим и точка в пространстве (x, y, z).",
+        "args": {"char": _a("int", True, min=0), "mode": _a("str", True, choices=["camera", "point", "none"]),
+                 "target": _a("list", False)},
+    },
+    "set_anim": {
+        "status": "planned", "doc": "Анимация персонажа (группа, категория, номер из списка Studio).",
+        "args": {"char": _a("int", True, min=0), "group": _a("int", True, min=0),
+                 "category": _a("int", True, min=0), "no": _a("int", True, min=0)},
+    },
+    "set_camera": {
+        "status": "planned", "doc": "Камера: позиция, поворот, угол обзора.",
+        "args": {"pos": _a("list", True), "rot": _a("list", True), "fov": _a("float", False, min=5.0, max=120.0)},
+    },
+    "load_scene": {"status": "planned", "doc": "Загрузить сцену Studio по пути.",
+                   "args": {"path": _a("str", True)}},
+    "render_frame": {
+        "status": "planned", "doc": "Снять один кадр PNG RGBA (Composite) в файл.",
+        "args": {"path": _a("str", True), "width": _a("int", False, min=16, max=8192),
+                 "height": _a("int", False, min=16, max=8192)},
+    },
+}
+
+
+def _type_ok(spec, v):
+    t = spec["type"]
+    if t == "any":
+        return True
+    if t == "int":
+        return isinstance(v, int) and not isinstance(v, bool)
+    if t == "float":
+        return isinstance(v, (int, float)) and not isinstance(v, bool)
+    if t == "str":
+        return isinstance(v, str)
+    if t == "bool":
+        return isinstance(v, bool)
+    if t == "list":
+        return isinstance(v, list)
+    return False
+
+
+def validate(cmd, args):
+    """Возвращает список ошибок (пустой = всё в порядке)."""
+    if cmd not in COMMANDS:
+        return [f"неизвестная команда: {cmd}"]
+    specs = COMMANDS[cmd]["args"]
+    errs = []
+    for name, spec in specs.items():
+        if name not in args:
+            if spec["required"]:
+                errs.append(f"{cmd}: нет обязательного аргумента {name}")
+            continue
+        v = args[name]
+        if not _type_ok(spec, v):
+            errs.append(f"{cmd}.{name}: ожидался тип {spec['type']}, получено {type(v).__name__}")
+            continue
+        if spec["type"] in _NUM:
+            if "min" in spec and v < spec["min"]:
+                errs.append(f"{cmd}.{name}: {v} меньше {spec['min']}")
+            if "max" in spec and v > spec["max"]:
+                errs.append(f"{cmd}.{name}: {v} больше {spec['max']}")
+        if "choices" in spec and v not in spec["choices"]:
+            errs.append(f"{cmd}.{name}: допустимо {spec['choices']}")
+    for name in args:
+        if name not in specs:
+            errs.append(f"{cmd}: лишний аргумент {name}")
+    return errs
+
+
+def catalog_text(only_status=None):
+    """Короткое описание команд для промпта нейросети."""
+    lines = []
+    for name, c in COMMANDS.items():
+        if only_status and c["status"] != only_status:
+            continue
+        a = ", ".join(f"{k}{'*' if s['required'] else ''}:{s['type']}" for k, s in c["args"].items())
+        lines.append(f"- {name}({a}) [{c['status']}]: {c['doc']}")
+    return "\n".join(lines)

@@ -1,0 +1,133 @@
+# -*- coding: utf-8 -*-
+"""Поддельная Studio: тот же протокол, что у плагина AniBridge, но без игры.
+Нужна, чтобы отлаживать «мозг» (Director/Executor) и тесты без запуска Studio.
+
+    python -m tools.bridge.mock_server            # слушает 127.0.0.1:37201
+"""
+import json
+import socketserver
+import threading
+
+from tools.bridge import protocol
+
+
+class _State:
+    def __init__(self):
+        self.chars = {0: {"name": "MockAni", "expression": {"eyebrow": 0, "eyes": 0, "mouth": 0},
+                          "mouth_open": 0.0, "blink": True, "look": {"mode": "camera"},
+                          "anim": None}}
+        self.camera = {"pos": [0, 1, -3], "rot": [0, 0, 0], "fov": 30.0}
+        self.members = {}
+        self.frames = 0
+        self.history = []
+        self.lock = threading.Lock()
+
+
+def _char(st, req):
+    c = st.chars.get(req["char"])
+    if c is None:
+        raise KeyError(f"нет персонажа {req['char']}")
+    return c
+
+
+def handle(st, req):
+    cmd = req.get("cmd")
+    args = {k: v for k, v in req.items() if k not in ("id", "cmd")}
+    errs = protocol.validate(cmd, args)
+    if errs:
+        raise ValueError("; ".join(errs))
+    with st.lock:
+        st.history.append(req)
+        if cmd == "ping":
+            return {"plugin": "MockStudio", "version": "mock", "protocol": protocol.VERSION}
+        if cmd == "introspect":
+            return {"target": req["target"], "note": "mock",
+                    "members": [{"kind": "method", "name": "Change" + req.get("filter", "X") + "Ptn", "sig": "void (int, bool)"}]}
+        if cmd == "list_chars":
+            return [{"key": k, "name": c["name"]} for k, c in st.chars.items()]
+        if cmd == "get_member":
+            return st.members.get(req["path"])
+        if cmd == "set_member":
+            st.members[req["path"]] = req["value"]
+            return True
+        if cmd == "invoke":
+            return None
+        if cmd == "set_expression":
+            c = _char(st, req)
+            for k in ("eyebrow", "eyes", "mouth"):
+                if k in req:
+                    c["expression"][k] = req[k]
+            return c["expression"]
+        if cmd == "set_mouth_open":
+            _char(st, req)["mouth_open"] = req["value"]
+            return req["value"]
+        if cmd == "set_blink":
+            _char(st, req)["blink"] = req["enabled"]
+            return req["enabled"]
+        if cmd == "set_look":
+            _char(st, req)["look"] = {"mode": req["mode"], "target": req.get("target")}
+            return True
+        if cmd == "set_anim":
+            _char(st, req)["anim"] = [req["group"], req["category"], req["no"]]
+            return True
+        if cmd == "set_camera":
+            st.camera.update({k: req[k] for k in ("pos", "rot", "fov") if k in req})
+            return st.camera
+        if cmd == "load_scene":
+            return {"loaded": req["path"]}
+        if cmd == "render_frame":
+            from PIL import Image
+            import os
+            w, h = req.get("width", 64), req.get("height", 64)
+            os.makedirs(os.path.dirname(os.path.abspath(req["path"])), exist_ok=True)
+            Image.new("RGBA", (w, h), (0, 0, 0, 0)).save(req["path"])
+            st.frames += 1
+            return {"path": req["path"], "width": w, "height": h}
+    raise ValueError(f"mock: не реализовано {cmd}")
+
+
+class _Handler(socketserver.StreamRequestHandler):
+    def handle(self):
+        for raw in self.rfile:
+            raw = raw.strip()
+            if not raw:
+                continue
+            rid = None
+            try:
+                req = json.loads(raw.decode("utf-8"))
+                rid = req.get("id")
+                resp = {"id": rid, "ok": True, "result": handle(self.server.state, req)}
+            except Exception as e:  # ошибка команды не должна ронять сервер
+                resp = {"id": rid, "ok": False, "error": str(e)}
+            self.wfile.write((json.dumps(resp, ensure_ascii=False) + "\n").encode("utf-8"))
+            self.wfile.flush()
+
+
+class MockServer(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self, port=protocol.PORT):
+        super().__init__(("127.0.0.1", port), _Handler)
+        self.state = _State()
+
+    @property
+    def port(self):
+        return self.server_address[1]
+
+
+def start_in_thread(port=0):
+    """port=0: свободный порт. Возвращает (server, thread); остановка: server.shutdown(); server.server_close()."""
+    srv = MockServer(port)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    return srv, th
+
+
+if __name__ == "__main__":
+    s = MockServer()
+    print(f"MockStudio слушает 127.0.0.1:{s.port} (Ctrl+C: стоп)")
+    try:
+        s.serve_forever()
+    except KeyboardInterrupt:
+        pass

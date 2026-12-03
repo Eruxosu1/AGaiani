@@ -1,18 +1,23 @@
 # AniBridge: плагин для Studio (этап D)
 
-Статус: **заготовка**, не собиралась и не проверялась. Цель описана в `docs/04_ARCHITECTURE.md`.
+Статус: **версия 0.1, код написан, но не собирался и не запускался** (в среде разработки нет .NET и игры). Первая сборка покажет, нужны ли правки. Протокол и замысел: `docs/09_AUTONOMY.md`.
 
-## Что нужно
-1. **.NET SDK** (не Runtime): `dotnet --version` должен показывать версию. Visual Studio Code (с расширением C#) достаточно.
-2. Игра в `E:\uTorria\Downloads\MOHS2` (путь в `AniBridge.csproj`, параметр `GamePath`).
-3. Для исследования API: RuntimeUnityEditor (C#-консоль в игре), dnSpy, документация HS2API (все есть в MOHS2, см. `tools/mohs2` и `MOHS2_scan\summary.md`).
+## Что умеет 0.1
+Локальный TCP-сервер (127.0.0.1:37201, по строке JSON на команду). Работает через отражение (reflection), без ссылки на `Assembly-CSharp`, поэтому не зависит от версии игры:
+- `ping`: версия плагина и Unity;
+- `introspect`: список методов, свойств и полей любого типа игры (`ChaControl`, `OCIChar`, ...);
+- `list_chars`: персонажи в сцене Studio;
+- `get_member`, `set_member`, `invoke`: чтение, запись и вызов методов у персонажа по пути (`chactrl:<ключ>.член`).
+Команды с пометкой `planned` в `tools/bridge/protocol.py` (рот, выражение, камера, съёмка кадра) добавляются после того, как `probe_api.py` покажет реальные имена в игре.
 
-## Первое исследование (до кода)
-В Studio открыть RuntimeUnityEditor, найти объект персонажа (`ChaControl`) и выяснить: как задаются выражение лица (шаблоны глаз, бровей, рта), открытие рта, взгляд; есть ли морфы (blendshapes) на лице. Результат записать в `docs/02_STATE.md`.
+Безопасность: порт слушает только 127.0.0.1; прямой доступ (`get_member`, `set_member`, `invoke`) можно выключить в конфиге BepInEx (`DirectAccess = false`).
 
-## Сборка (когда SDK установлен)
+## Сборка и установка
+```powershell
+cd D:\AGaiani
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-plugin.ps1 -Deploy
 ```
-cd aibridge
-dotnet build -c Release
-```
-Результат `bin\Release\net46\AniBridge.dll` положить в `MOHS2\Mods\[plugs]AniBridge\BepInEx\plugins\` и включить мод в Mod Organizer. Версия .NET (net46) и набор ссылок уточняются по файлам в `MOHS2\Data\StudioNEOV2_Data\Managed\`.
+Скрипт сам находит `BepInEx.dll` и `UnityEngine.CoreModule.dll` в папке игры, собирает и копирует `AniBridge.dll` в `MOHS2\Mods\[plugs]AniBridge\BepInEx\plugins\`. Один раз в Mod Organizer: F5 и галочка у `[plugs]AniBridge`. Запуск Studio только через Mod Organizer. В журнале BepInEx должна появиться строка `AniBridge 0.1.0 слушает 127.0.0.1:37201`.
+
+## Проверка без игры
+`python -m tools.bridge.mock_server` поднимает поддельную Studio с тем же протоколом.
