@@ -2,6 +2,10 @@
 
 Формат: дата, что сделано. Новые записи сверху. Патчи, которые накатываются через `scripts\apply-patch.ps1`, вносят сюда строку.
 
+## 2026-12-03 - исправление сборки плагина, проверка режиссёра
+- `aibridge/AniBridge.csproj`: ссылка на `UnityEngine.dll` (исправляет CS0012 про MonoBehaviour); `scripts/build-plugin.ps1` проверяет наличие этого файла.
+- `python -m tools.brain.director "событие"`: проверка режиссёра на реальной Ollama.
+
 ## 2026-12-03 - курс на автономию, ядро управления Ани
 - `docs/09_AUTONOMY.md`: схема Director -> Executor -> AniBridge -> Critic, правила, порядок работ D1-D6; `docs/01_PLAN.md` и `docs/02_STATE.md` перестроены (решения D6-D9).
 - `tools/bridge/`: протокол v1 (TCP, строки JSON), клиент с журналом сессий, поддельная Studio `mock_server.py`, `probe_api.py` (самоисследование параметров игры).

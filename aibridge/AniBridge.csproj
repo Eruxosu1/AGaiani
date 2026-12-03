@@ -8,6 +8,7 @@
     <!-- пути к DLL: build-plugin.ps1 находит их сам и передаёт через -p:BepInExDll=... -p:UnityCoreDll=... -->
     <BepInExDll Condition="'$(BepInExDll)'==''">$(GamePath)\Mods\[plugs]BepInEx\BepInEx\core\BepInEx.dll</BepInExDll>
     <UnityCoreDll Condition="'$(UnityCoreDll)'==''">$(GamePath)\Data\StudioNEOV2_Data\Managed\UnityEngine.CoreModule.dll</UnityCoreDll>
+    <UnityManaged>$([System.IO.Path]::GetDirectoryName($(UnityCoreDll)))</UnityManaged>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
@@ -15,5 +16,7 @@
   <ItemGroup>
     <Reference Include="BepInEx"><HintPath>$(BepInExDll)</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.CoreModule"><HintPath>$(UnityCoreDll)</HintPath><Private>false</Private></Reference>
+    <!-- BepInEx.dll собран против общей сборки UnityEngine (перенаправляет типы в модули); без неё ошибка CS0012 на MonoBehaviour -->
+    <Reference Include="UnityEngine"><HintPath>$(UnityManaged)\UnityEngine.dll</HintPath><Private>false</Private></Reference>
   </ItemGroup>
 </Project>

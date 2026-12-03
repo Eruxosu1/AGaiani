@@ -130,3 +130,20 @@ class Director:
             except ScriptError as e:
                 err = str(e)
         raise ScriptError(f"модель не дала верный сценарий: {err}")
+
+
+def main(argv=None, backend=None):
+    """Проверка режиссёра на реальной модели: python -m tools.brain.director "вышла новая фигурка" """
+    import argparse
+    from tools.brain import executor
+    ap = argparse.ArgumentParser(description="Сценарий Ани от LLM (Ollama)")
+    ap.add_argument("event", help="событие или текст для реакции")
+    ap.add_argument("--model", default="qwen2.5:7b")
+    ap.add_argument("--gestures", default="wave,point,think", help="через запятую")
+    a = ap.parse_args(argv)
+    d = Director(backend or ollama_backend(a.model), list(executor.load_emotions()), a.gestures.split(","))
+    print(json.dumps(d.plan(a.event), ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

@@ -121,3 +121,10 @@ def test_end_to_end_with_mock(tmp_path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_director_cli_prints_script(capsys):
+    fake = lambda p: json.dumps({"say": "Привет", "actions": [{"t": 0, "do": "gesture", "name": "wave"}]})
+    director.main(["новая фигурка"], backend=fake)
+    out = json.loads(capsys.readouterr().out)
+    assert out["say"] == "Привет" and out["actions"][0]["name"] == "wave"

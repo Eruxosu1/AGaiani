@@ -23,6 +23,9 @@ $bep = Find-Dll "BepInEx.dll" "core"
 $unity = Find-Dll "UnityEngine.CoreModule.dll" "StudioNEOV2_Data"
 Write-Host "BepInEx:  $bep"
 Write-Host "Unity:    $unity"
+$facade = Join-Path (Split-Path -Parent $unity) "UnityEngine.dll"
+if (-not (Test-Path -LiteralPath $facade)) { throw "UnityEngine.dll not found next to CoreModule: $facade. Send this message to Claude." }
+Write-Host "UnityEngine facade: $facade"
 Set-Location -LiteralPath (Join-Path $RepoPath "aibridge")
 dotnet build -c Release "-p:GamePath=$GamePath" "-p:BepInExDll=$bep" "-p:UnityCoreDll=$unity"
 if ($LASTEXITCODE -ne 0) { throw "dotnet build failed. Send the error text to Claude." }
