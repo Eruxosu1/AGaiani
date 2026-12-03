@@ -143,9 +143,9 @@ namespace AniBridge
         {
             if (path.StartsWith("studio:"))
             {
-                string rest = path.Substring(7);
+                string studioRest = path.Substring(7);
                 object st = StudioInstance();
-                return rest.Length > 0 ? Resolve(st, rest) : st;
+                return studioRest.Length > 0 ? Resolve(st, studioRest) : st;
             }
             var m = Regex.Match(path, @"^(char|chactrl):(\d+)((?:\..+)?)$");
             if (!m.Success) throw new Exception("путь должен начинаться с char:<ключ> или chactrl:<ключ>");
