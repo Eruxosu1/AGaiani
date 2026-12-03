@@ -2,6 +2,11 @@
 
 Формат: дата, что сделано. Новые записи сверху. Патчи, которые накатываются через `scripts\apply-patch.ps1`, вносят сюда строку.
 
+## 2026-12-04 - доступ к Screenshot Manager (плагин 0.3.1)
+- Результат selftest на живой Studio: камера, рот, лицо, кадры 540x960 работают; кадры непрозрачные.
+- Плагин 0.3.1: `find_types`, пути `plugin:`/`static:` (экземпляр плагина и статические члены), `get_state.mouth_open`.
+- `tools/bridge/diag_screencap.py`: типы и члены Screenshot Manager, значения его настроек, проба прозрачности при `modeARGB=true`. 41 тест проходит.
+
 ## 2026-12-04 - плагин 0.3: камера и кадр по результатам диагностики
 - `diag_capture`: `Capture`/`UnityCapture` не создают файлов; камера: настоящие члены `targetPos`, `cameraAngle`, `fieldOfView`.
 - Плагин 0.3.0: `set_camera` и `get_state` по настоящим именам (расстояние через `cameraData.distance`); `render_frame` берёт PNG из `CreatePngScreen(w, h, ARGB, false)` и пишет сам, размер и альфа задаются командой (`alpha`).

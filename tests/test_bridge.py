@@ -120,3 +120,13 @@ def test_scan_new_images_finds_fresh_and_skips_mods(tmp_path):
     new.write_bytes(b"x")
     found, cut = diag_capture.scan_new_images([str(tmp_path)], time.time() - 5, 5)
     assert str(new) in found and not any("Mods" in f for f in found) and not cut
+
+
+def test_diag_screencap_on_mock(server, tmp_path):
+    from tools.bridge import diag_screencap
+    with AniClient(port=server.port) as c:
+        text, members = diag_screencap.run(c, str(tmp_path / "ds"))
+    assert "Screencap.ScreenshotManager" in text and "TakeScreenshot" in text
+    assert "CaptureAlphaMode" in text and "Проба прозрачности" in text
+    assert "alpha_min" in text or "ошибка" in text
+    assert "ScreenshotManager" in members

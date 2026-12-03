@@ -139,8 +139,49 @@ namespace AniBridge
         }
 
         /// path: "char:<ключ>" (OCIChar) или "chactrl:<ключ>" (ChaControl = OCIChar.charInfo), далее .члены.
+        public static List<object> FindTypes(string filter, int limit)
+        {
+            var res = new List<object>();
+            foreach (var a in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                Type[] types;
+                try { types = a.GetTypes(); }
+                catch (ReflectionTypeLoadException e) { types = e.Types.Where(x => x != null).ToArray(); }
+                catch { continue; }
+                foreach (var t in types)
+                {
+                    if (t.FullName == null || t.FullName.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    res.Add(new Dictionary<string, object> { { "name", t.FullName }, { "assembly", a.GetName().Name } });
+                    if (res.Count >= limit) return res;
+                }
+            }
+            return res;
+        }
+
         public static object ResolvePath(string path)
         {
+            // plugin:<Тип>[|член.путь] - экземпляр плагина/компонента в сцене; static:<Тип>|член.путь - статический член
+            if (path.StartsWith("plugin:") || path.StartsWith("static:"))
+            {
+                bool isPlugin = path.StartsWith("plugin:");
+                string pSpec = path.Substring(7);
+                int pBar = pSpec.IndexOf('|');
+                string pTypeName = pBar < 0 ? pSpec : pSpec.Substring(0, pBar);
+                string pTail = pBar < 0 ? "" : pSpec.Substring(pBar + 1);
+                Type pType = FindType(pTypeName);
+                if (pType == null) throw new Exception("тип не найден: " + pTypeName);
+                if (isPlugin)
+                {
+                    object pInst = UnityEngine.Object.FindObjectOfType(pType);
+                    if (pInst == null) throw new Exception("экземпляр не найден в сцене: " + pTypeName);
+                    return pTail.Length > 0 ? Resolve(pInst, pTail) : pInst;
+                }
+                if (pTail.Length == 0) throw new Exception("для static: укажите член после |");
+                string pFirst = pTail.Split('.')[0];
+                object pCur = GetMember(null, pType, pFirst);
+                string pMore = pTail.Length > pFirst.Length ? pTail.Substring(pFirst.Length + 1) : "";
+                return pMore.Length > 0 ? Resolve(pCur, pMore) : pCur;
+            }
             if (path.StartsWith("studio:"))
             {
                 string studioRest = path.Substring(7);
@@ -205,6 +246,15 @@ namespace AniBridge
 
         public static void SetPath(string path, object value)
         {
+            int bar = path.IndexOf('|');
+            if (bar >= 0)
+            {
+                string after = path.Substring(bar + 1);
+                int d2 = after.LastIndexOf('.');
+                string ownerPath = d2 < 0 ? path.Substring(0, bar) : path.Substring(0, bar + 1 + d2);
+                SetMember(ResolvePath(ownerPath), d2 < 0 ? after : after.Substring(d2 + 1), value);
+                return;
+            }
             int dot = path.LastIndexOf('.');
             if (dot < 0 || path.IndexOf(':') > dot) throw new Exception("для записи нужен путь до члена, например chactrl:0.имя");
             object owner = ResolvePath(path.Substring(0, dot));

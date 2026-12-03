@@ -21,7 +21,7 @@ namespace AniBridge
     public class AniBridgePlugin : BaseUnityPlugin
     {
         public const string Guid = "agaiani.anibridge";
-        public const string Version = "0.3.0";
+        public const string Version = "0.3.1";
         public const int Protocol = 1;
 
         ConfigEntry<int> _port;
@@ -152,7 +152,8 @@ namespace AniBridge
             Try(d, "eyebrow_ptn", () => Reflect.Invoke(cha, "GetEyebrowPtn", null));
             Try(d, "eyes_ptn", () => Reflect.Invoke(cha, "GetEyesPtn", null));
             Try(d, "mouth_ptn", () => Reflect.Invoke(cha, "GetMouthPtn", null));
-            Try(d, "mouth_open_max", () => Reflect.Invoke(cha, "GetMouthOpenMax", null));
+            Try(d, "mouth_open_max", () => Reflect.Invoke(cha, "GetMouthOpenMax", null));   // верхний предел, не текущее значение
+            Try(d, "mouth_open", () => Reflect.Resolve(oci, "oiCharInfo.mouthOpen"));
             Try(d, "eyes_blink", () => Reflect.Invoke(cha, "GetEyesBlinkFlag", null));
             Try(d, "look_eyes_ptn", () => Reflect.Invoke(cha, "GetLookEyesPtn", null));
             Try(d, "look_neck_ptn", () => Reflect.Invoke(cha, "GetLookNeckPtn", null));
@@ -204,6 +205,12 @@ namespace AniBridge
                         string flt = req.ContainsKey("filter") ? Convert.ToString(req["filter"]) : null;
                         string target = S(req, "target");
                         return Ok(id, new Dictionary<string, object> { { "target", target }, { "members", Reflect.Introspect(target, flt, limit) } });
+                    }
+                    case "find_types":
+                    {
+                        object flim; int flimit = 100;
+                        if (req.TryGetValue("limit", out flim) && flim != null) flimit = Convert.ToInt32(flim);
+                        return Ok(id, Reflect.FindTypes(S(req, "filter"), flimit));
                     }
                     case "introspect_path":
                     {
