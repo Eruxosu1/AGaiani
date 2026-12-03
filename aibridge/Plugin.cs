@@ -21,7 +21,7 @@ namespace AniBridge
     public class AniBridgePlugin : BaseUnityPlugin
     {
         public const string Guid = "agaiani.anibridge";
-        public const string Version = "0.2.1";
+        public const string Version = "0.3.0";
         public const int Protocol = 1;
 
         ConfigEntry<int> _port;
@@ -163,11 +163,20 @@ namespace AniBridge
         static Dictionary<string, object> CamState()
         {
             var cam = new Dictionary<string, object>();
-            Try(cam, "target", () => Reflect.GetMember(CamCtrl(), null, "TargetPos"));
-            Try(cam, "angle", () => Reflect.GetMember(CamCtrl(), null, "CameraAngle"));
-            Try(cam, "dir", () => Reflect.GetMember(CamCtrl(), null, "CameraDir"));
-            Try(cam, "fov", () => Reflect.GetMember(CamCtrl(), null, "CameraFov"));
+            Try(cam, "target", () => Reflect.GetMember(CamCtrl(), null, "targetPos"));
+            Try(cam, "angle", () => Reflect.GetMember(CamCtrl(), null, "cameraAngle"));
+            Try(cam, "distance", () => Reflect.Resolve(CamCtrl(), "cameraData.distance"));
+            Try(cam, "fov", () => Reflect.GetMember(CamCtrl(), null, "fieldOfView"));
             return cam;
+        }
+
+        // distance в cameraData может быть Vector3 (0,0,-d) или числом: смотрим по текущему значению
+        static void SetDistance(object cc, double d)
+        {
+            object cd = Reflect.GetMember(cc, null, "cameraData");
+            object cur = Reflect.GetMember(cd, null, "distance");
+            if (cur is Vector3) Reflect.SetMember(cd, "distance", L(0.0, 0.0, -d));
+            else Reflect.SetMember(cd, "distance", d);
         }
 
         // ---------- команды (главный поток) ----------
@@ -256,15 +265,29 @@ namespace AniBridge
                     case "set_camera":
                     {
                         var cc = CamCtrl();
-                        Reflect.SetMember(cc, "TargetPos", req["target"]);
-                        Reflect.SetMember(cc, "CameraAngle", req["angle"]);
-                        Reflect.SetMember(cc, "CameraDir", L(0.0, 0.0, -Convert.ToDouble(req["distance"], System.Globalization.CultureInfo.InvariantCulture)));
-                        if (Has(req, "fov")) Reflect.SetMember(cc, "CameraFov", req["fov"]);
+                        Reflect.SetMember(cc, "targetPos", req["target"]);
+                        Reflect.SetMember(cc, "cameraAngle", req["angle"]);
+                        SetDistance(cc, Convert.ToDouble(req["distance"], System.Globalization.CultureInfo.InvariantCulture));
+                        if (Has(req, "fov")) Reflect.SetMember(cc, "fieldOfView", req["fov"]);
                         return Ok(id, CamState());
                     }
                     case "render_frame":
-                        StartCoroutine(RenderCo(job, id, S(req, "path")));
-                        return null; // ответ отправит корутина
+                    {
+                        // Capture() у этой сборки файл не создаёт; берём байты PNG напрямую: CreatePngScreen(w, h, ARGB, cap)
+                        string path = Path.GetFullPath(S(req, "path"));
+                        int w = Has(req, "width") ? Convert.ToInt32(req["width"]) : Screen.width;
+                        int h = Has(req, "height") ? Convert.ToInt32(req["height"]) : Screen.height;
+                        bool argb = !Has(req, "alpha") || Convert.ToBoolean(req["alpha"]);
+                        string dir = Path.GetDirectoryName(path);
+                        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                        object gss = Reflect.GetMember(Reflect.StudioInstance(), null, "gameScreenShot");
+                        byte[] png = Reflect.Invoke(gss, "CreatePngScreen", L(w, h, argb, false)) as byte[];
+                        if (png == null || png.Length < 24) throw new Exception("CreatePngScreen вернула пустой результат");
+                        File.WriteAllBytes(path, png);
+                        int pw = (png[16] << 24) | (png[17] << 16) | (png[18] << 8) | png[19];
+                        int ph = (png[20] << 24) | (png[21] << 16) | (png[22] << 8) | png[23];
+                        return Ok(id, new Dictionary<string, object> { { "path", path }, { "bytes", png.Length }, { "width", pw }, { "height", ph }, { "alpha", argb } });
+                    }
                     default:
                         return Err(id, "команда " + cmd + " не реализована в плагине (в протоколе status=planned); используйте invoke/set_member");
                 }
@@ -278,59 +301,6 @@ namespace AniBridge
         void NeedDirect()
         {
             if (!_direct.Value) throw new Exception("прямой доступ выключен в настройках плагина (DirectAccess=false)");
-        }
-
-        // Кадр: Studio.Studio.Instance.gameScreenShot.Capture(path) пишет PNG позже, в конце кадра: ждём файл.
-        IEnumerator RenderCo(Job j, object id, string path)
-        {
-            try
-            {
-                string dir = Path.GetDirectoryName(Path.GetFullPath(path));
-                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-                if (File.Exists(path)) File.Delete(path);
-                object gss = Reflect.GetMember(Reflect.StudioInstance(), null, "gameScreenShot");
-                Reflect.Invoke(gss, "Capture", L(path));
-            }
-            catch (Exception e)
-            {
-                j.Response = Err(id, "Capture: " + e.Message);
-                j.Done.Set();
-                yield break;
-            }
-            float t0 = Time.realtimeSinceStartup;
-            long last = -1;
-            while (Time.realtimeSinceStartup - t0 < 20f)
-            {
-                yield return null;
-                if (File.Exists(path))
-                {
-                    long len = new FileInfo(path).Length;
-                    if (len > 0 && len == last) break;
-                    last = len;
-                }
-            }
-            if (!File.Exists(path))
-            {
-                j.Response = Err(id, "файл не появился за 20 с: " + path + " (Capture мог сохранить в другую папку)");
-                j.Done.Set();
-                yield break;
-            }
-            int w = 0, h = 0;
-            try
-            {
-                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-                {
-                    var b = new byte[24];
-                    if (fs.Read(b, 0, 24) == 24)
-                    {
-                        w = (b[16] << 24) | (b[17] << 16) | (b[18] << 8) | b[19];
-                        h = (b[20] << 24) | (b[21] << 16) | (b[22] << 8) | b[23];
-                    }
-                }
-            }
-            catch { }
-            j.Response = Ok(id, new Dictionary<string, object> { { "path", path }, { "bytes", new FileInfo(path).Length }, { "width", w }, { "height", h } });
-            j.Done.Set();
         }
     }
 }

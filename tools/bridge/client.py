@@ -134,8 +134,10 @@ class AniClient:
             a["fov"] = float(fov)
         return self.call("set_camera", **a)
 
-    def render_frame(self, path, width=None, height=None):
+    def render_frame(self, path, width=None, height=None, alpha=None):
         a = {"path": path}
+        if alpha is not None:
+            a["alpha"] = bool(alpha)
         if width:
             a["width"] = width
         if height:

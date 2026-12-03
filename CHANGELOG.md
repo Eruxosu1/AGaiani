@@ -2,6 +2,11 @@
 
 Формат: дата, что сделано. Новые записи сверху. Патчи, которые накатываются через `scripts\apply-patch.ps1`, вносят сюда строку.
 
+## 2026-12-04 - плагин 0.3: камера и кадр по результатам диагностики
+- `diag_capture`: `Capture`/`UnityCapture` не создают файлов; камера: настоящие члены `targetPos`, `cameraAngle`, `fieldOfView`.
+- Плагин 0.3.0: `set_camera` и `get_state` по настоящим именам (расстояние через `cameraData.distance`); `render_frame` берёт PNG из `CreatePngScreen(w, h, ARGB, false)` и пишет сам, размер и альфа задаются командой (`alpha`).
+- `get_state.camera`: `target`, `angle`, `distance`, `fov`; `selftest` снимает кадры 540x960 с альфой; `diag_capture` показывает `cameraData`.
+
 ## 2026-12-04 - диагностика камеры и съёмки
 - По первому `selftest`: лицо, рот, моргание работают; камера и кадр нет (причины неизвестны).
 - Плагин 0.2.1: команда `introspect_path` (члены реального типа объекта по пути, префикс `studio:`).

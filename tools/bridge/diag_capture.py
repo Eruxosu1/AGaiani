@@ -64,6 +64,13 @@ def run(client, out_dir, game_root, wait=4.0, scan_seconds=90):
         md.append(f"ошибка: {e}")
     md.append("")
 
+    md.append("## Данные камеры: studio:cameraCtrl.cameraData")
+    try:
+        md += fmt_members(client.introspect_path("studio:cameraCtrl.cameraData", limit=200))
+    except BridgeError as e:
+        md.append(f"ошибка: {e}")
+    md.append("")
+
     # 2. объект съёмки
     md.append("## Съёмка: studio:gameScreenShot")
     try:

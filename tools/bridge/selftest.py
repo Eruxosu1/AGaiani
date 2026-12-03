@@ -67,7 +67,7 @@ def run(client, out_dir, char=None):
 
     def shot(name):
         p = os.path.join(out_dir, name + ".png")
-        r = client.render_frame(p)
+        r = client.render_frame(p, 540, 960, alpha=True)
         frames[name] = p
         return r
 
@@ -83,7 +83,7 @@ def run(client, out_dir, char=None):
     # рот
     rep.step("рот закрыт 0.0", lambda: client.set_mouth_open(char, 0.0))
     rep.step("состояние после рта 0.0 (должно быть 0)", lambda: client.get_state(char).get("mouth_open_max"))
-    rep.step("кадр mouth0", lambda: shot("mouth0"))
+    rep.step("кадр mouth0 (540x960, alpha)", lambda: shot("mouth0"))
     rep.step("рот открыт 1.0", lambda: client.set_mouth_open(char, 1.0))
     rep.step("состояние после рта 1.0", lambda: client.get_state(char).get("mouth_open_max"))
     rep.step("кадр mouth1", lambda: shot("mouth1"))
@@ -107,8 +107,8 @@ def run(client, out_dir, char=None):
 
     # камера
     cam = (st0 or {}).get("camera") if isinstance(st0, dict) else None
-    if isinstance(cam, dict) and all(isinstance(cam.get(k), (list, int, float)) for k in ("target", "angle", "dir", "fov")):
-        dist = abs(cam["dir"][2]) if isinstance(cam["dir"], list) else 3.0
+    if isinstance(cam, dict) and all(isinstance(cam.get(k), (list, int, float)) for k in ("target", "angle", "distance", "fov")):
+        dist = abs(cam["distance"][2]) if isinstance(cam["distance"], list) else abs(float(cam["distance"]))
         rep.step("камера: fov +10", lambda: client.set_camera(cam["target"], cam["angle"], dist, cam["fov"] + 10))
         rep.step("кадр cam_fov", lambda: shot("cam_fov"))
         if "mouth0" in frames and "cam_fov" in frames:

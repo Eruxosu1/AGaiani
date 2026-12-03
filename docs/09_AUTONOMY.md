@@ -31,7 +31,7 @@
 - GPU одна: LLM/VLM, Real-ESRGAN и рендер Studio по очереди (см. `docs/06_TGKAI_INTEGRATION.md`).
 
 ## Как программа «изучает все параметры»
-1. `introspect` выдаёт методы, свойства и поля типов игры. Подтверждено отчётом: `ChaControl.ChangeEyebrowPtn/ChangeEyesPtn(ptn, blend)`, `OCIChar.ChangeMouthPtn(ptn)`, `OCIChar.ChangeMouthOpen(float)`, `OCIChar.ChangeBlink(bool)`, `OCIChar.ChangeLookEyesPtn(ptn, force)`, `ChangeLookNeckPtn(ptn)`, `OCIChar.LoadAnime(group, category, no, time)`, `Studio.cameraCtrl` (`TargetPos`, `CameraAngle`, `CameraDir`, `CameraFov`), `Studio.gameScreenShot.Capture(path)` (есть поле `modeARGB`).
+1. `introspect` выдаёт методы, свойства и поля типов игры. Подтверждено отчётом: `ChaControl.ChangeEyebrowPtn/ChangeEyesPtn(ptn, blend)`, `OCIChar.ChangeMouthPtn(ptn)`, `OCIChar.ChangeMouthOpen(float)`, `OCIChar.ChangeBlink(bool)`, `OCIChar.ChangeLookEyesPtn(ptn, force)`, `ChangeLookNeckPtn(ptn)`, `OCIChar.LoadAnime(group, category, no, time)`, `Studio.cameraCtrl` (`targetPos`, `cameraAngle`, `fieldOfView`, `cameraData`), кадр: `Studio.gameScreenShot.CreatePngScreen(w, h, ARGB, cap)` (возвращает байты PNG; `Capture(path)` в этой сборке файл не создаёт).
 2. `probe_api.py` собирает всё по темам в `renders/api_probe/`. Эти файлы читает нейросеть или человек и фиксирует реальные имена.
 3. Команды со статусом `planned` в `protocol.py` реализуются в плагине по найденным именам. До этого их заменяет `invoke` и `set_member`.
 4. Калибровка эмоций: программа перебирает номера шаблонов, снимает кадр, Critic описывает эмоцию; подходящие номера записываются в `character/emotions.json`.

@@ -77,7 +77,7 @@ def handle(st, req):
                     "eyes_blink": c["blink"], "look_eyes_ptn": c["look"].get("eyes", 0),
                     "look_neck_ptn": c["look"].get("neck", 0),
                     "camera": {"target": st.camera.get("target", [0, 1, 0]), "angle": st.camera.get("angle", [0, 0, 0]),
-                               "dir": [0, 0, -st.camera.get("distance", 3.0)], "fov": st.camera.get("fov", 23.0)}}
+                               "distance": st.camera.get("distance", 3.0), "fov": st.camera.get("fov", 23.0)}}
         if cmd == "set_anim":
             _char(st, req)["anim"] = [req["group"], req["category"], req["no"]]
             return True

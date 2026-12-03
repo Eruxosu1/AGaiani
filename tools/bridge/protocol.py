@@ -92,9 +92,9 @@ COMMANDS = {
     "load_scene": {"status": "planned", "doc": "Загрузить сцену Studio по пути.",
                    "args": {"path": _a("str", True)}},
     "render_frame": {
-        "status": "core", "doc": "Снять кадр через Studio (GameScreenShot.Capture) в файл PNG; размер задаёт Studio, не команда.",
+        "status": "core", "doc": "Снять кадр PNG нужного размера (по умолчанию размер окна Studio); alpha=true: прозрачный фон. Через GameScreenShot.CreatePngScreen.",
         "args": {"path": _a("str", True), "width": _a("int", False, min=16, max=8192),
-                 "height": _a("int", False, min=16, max=8192)},
+                 "height": _a("int", False, min=16, max=8192), "alpha": _a("bool", False)},
     },
 }
 
