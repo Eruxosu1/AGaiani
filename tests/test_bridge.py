@@ -98,3 +98,25 @@ def test_frame_diff_and_alpha(tmp_path):
     assert st["transparent_pct"] == 100.0
     Image.new("RGB", (4, 4)).save(tmp_path / "c.png")
     assert "нет альфа" in selftest.alpha_stats(str(tmp_path / "c.png"))["alpha"]
+
+
+def test_diag_capture_on_mock(server, tmp_path):
+    from tools.bridge import diag_capture
+    root = tmp_path / "game"
+    root.mkdir()
+    txt = diag_capture.run(AniClient(port=server.port).connect(), str(tmp_path / "d"), str(root), wait=0, scan_seconds=5)
+    assert "studio:cameraCtrl" in txt and "Способы съёмки" in txt
+    assert (tmp_path / "d" / "cameraCtrl.md").exists()
+
+
+def test_scan_new_images_finds_fresh_and_skips_mods(tmp_path):
+    import os
+    import time
+    from tools.bridge import diag_capture
+    (tmp_path / "Mods").mkdir()
+    (tmp_path / "Mods" / "old.png").write_bytes(b"x")
+    (tmp_path / "cap").mkdir()
+    new = tmp_path / "cap" / "new.png"
+    new.write_bytes(b"x")
+    found, cut = diag_capture.scan_new_images([str(tmp_path)], time.time() - 5, 5)
+    assert str(new) in found and not any("Mods" in f for f in found) and not cut

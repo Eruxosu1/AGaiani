@@ -90,6 +90,14 @@ class AniClient:
             a["limit"] = limit
         return self.call("introspect", **a)
 
+    def introspect_path(self, path, filter=None, limit=None):
+        a = {"path": path}
+        if filter:
+            a["filter"] = filter
+        if limit:
+            a["limit"] = limit
+        return self.call("introspect_path", **a)
+
     def list_chars(self):
         return self.call("list_chars")
 

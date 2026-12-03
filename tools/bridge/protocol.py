@@ -33,11 +33,17 @@ COMMANDS = {
             "limit": _a("int", False, "максимум записей (по умолчанию 200)", min=1, max=2000),
         },
     },
+    "introspect_path": {
+        "status": "core",
+        "doc": "Члены реального типа объекта по пути (studio:cameraCtrl, char:0, chactrl:0.fileStatus), с базовыми классами.",
+        "args": {"path": _a("str", True, "studio:<член...>, char:<ключ>, chactrl:<ключ>"),
+                 "filter": _a("str", False), "limit": _a("int", False, min=1, max=2000)},
+    },
     "list_chars": {"status": "core", "doc": "Персонажи в сцене Studio (ключ, имя).", "args": {}},
     "get_member": {
         "status": "core",
         "doc": "Прочитать поле/свойство по пути, например path='chactrl:3.fileStatus.mouthPtn'.",
-        "args": {"path": _a("str", True, "char:<ключ> или chactrl:<ключ>, затем .члены через точку")},
+        "args": {"path": _a("str", True, "studio:..., char:<ключ> или chactrl:<ключ>, затем .члены через точку")},
     },
     "set_member": {
         "status": "core",

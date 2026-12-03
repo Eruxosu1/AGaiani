@@ -21,7 +21,7 @@ namespace AniBridge
     public class AniBridgePlugin : BaseUnityPlugin
     {
         public const string Guid = "agaiani.anibridge";
-        public const string Version = "0.2.0";
+        public const string Version = "0.2.1";
         public const int Protocol = 1;
 
         ConfigEntry<int> _port;
@@ -195,6 +195,13 @@ namespace AniBridge
                         string flt = req.ContainsKey("filter") ? Convert.ToString(req["filter"]) : null;
                         string target = S(req, "target");
                         return Ok(id, new Dictionary<string, object> { { "target", target }, { "members", Reflect.Introspect(target, flt, limit) } });
+                    }
+                    case "introspect_path":
+                    {
+                        object lim; int limit = 300;
+                        if (req.TryGetValue("limit", out lim) && lim != null) limit = Convert.ToInt32(lim);
+                        string flt = req.ContainsKey("filter") ? Convert.ToString(req["filter"]) : null;
+                        return Ok(id, Reflect.IntrospectObject(Reflect.ResolvePath(S(req, "path")), flt, limit));
                     }
                     case "list_chars":
                     {

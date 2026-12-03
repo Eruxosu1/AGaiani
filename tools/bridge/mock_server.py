@@ -44,6 +44,8 @@ def handle(st, req):
             return {"target": req["target"], "note": "mock",
                     "members": [{"kind": "method", "name": "Change" + req.get("filter", "X") + "Ptn", "sig": "void (int, bool)"},
                                 {"kind": "field", "name": "mouthPtn", "sig": "Int32"}]}
+        if cmd == "introspect_path":
+            return {"type": "Mock.Type", "members": [{"kind": "field", "name": "savePath", "sig": "String", "declaring": "Mock"}]}
         if cmd == "list_chars":
             return [{"key": k, "name": c["name"]} for k, c in st.chars.items()]
         if cmd == "get_member":

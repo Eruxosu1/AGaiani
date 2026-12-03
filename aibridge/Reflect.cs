@@ -61,6 +61,36 @@ namespace AniBridge
             return res;
         }
 
+        /// Члены реального (runtime) типа объекта вместе с базовыми классами, включая private; до типов UnityEngine.
+        public static Dictionary<string, object> IntrospectObject(object obj, string filter, int limit)
+        {
+            var res = new List<object>();
+            for (var t = obj.GetType(); t != null && res.Count < limit; t = t.BaseType)
+            {
+                if (t == typeof(object) || (t.Namespace != null && t.Namespace.StartsWith("UnityEngine"))) break;
+                foreach (var m in t.GetMembers(All | BindingFlags.DeclaredOnly).OrderBy(x => x.Name))
+                {
+                    if (filter != null && m.Name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    string kind, sig;
+                    var mi = m as MethodInfo;
+                    var fi = m as FieldInfo;
+                    var pi = m as PropertyInfo;
+                    if (mi != null)
+                    {
+                        if (mi.IsSpecialName) continue;
+                        kind = "method";
+                        sig = mi.ReturnType.Name + " (" + string.Join(", ", mi.GetParameters().Select(p => p.ParameterType.Name + " " + p.Name).ToArray()) + ")";
+                    }
+                    else if (fi != null) { kind = "field"; sig = fi.FieldType.Name; }
+                    else if (pi != null) { kind = "property"; sig = pi.PropertyType.Name + (pi.CanWrite ? " get/set" : " get"); }
+                    else continue;
+                    res.Add(new Dictionary<string, object> { { "kind", kind }, { "name", m.Name }, { "sig", sig }, { "declaring", t.Name } });
+                    if (res.Count >= limit) break;
+                }
+            }
+            return new Dictionary<string, object> { { "type", obj.GetType().FullName }, { "members", res } };
+        }
+
         // ----- объекты Studio -----
         public static object StudioObjects()
         {
@@ -111,6 +141,12 @@ namespace AniBridge
         /// path: "char:<ключ>" (OCIChar) или "chactrl:<ключ>" (ChaControl = OCIChar.charInfo), далее .члены.
         public static object ResolvePath(string path)
         {
+            if (path.StartsWith("studio:"))
+            {
+                string rest = path.Substring(7);
+                object st = StudioInstance();
+                return rest.Length > 0 ? Resolve(st, rest) : st;
+            }
             var m = Regex.Match(path, @"^(char|chactrl):(\d+)((?:\..+)?)$");
             if (!m.Success) throw new Exception("путь должен начинаться с char:<ключ> или chactrl:<ключ>");
             int key = int.Parse(m.Groups[2].Value);

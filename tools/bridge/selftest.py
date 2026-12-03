@@ -82,6 +82,7 @@ def run(client, out_dir, char=None):
 
     # рот
     rep.step("рот закрыт 0.0", lambda: client.set_mouth_open(char, 0.0))
+    rep.step("состояние после рта 0.0 (должно быть 0)", lambda: client.get_state(char).get("mouth_open_max"))
     rep.step("кадр mouth0", lambda: shot("mouth0"))
     rep.step("рот открыт 1.0", lambda: client.set_mouth_open(char, 1.0))
     rep.step("состояние после рта 1.0", lambda: client.get_state(char).get("mouth_open_max"))
