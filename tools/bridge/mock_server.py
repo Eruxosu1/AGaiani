@@ -14,9 +14,9 @@ from tools.bridge import protocol
 class _State:
     def __init__(self):
         self.chars = {0: {"name": "MockAni", "expression": {"eyebrow": 0, "eyes": 0, "mouth": 0},
-                          "mouth_open": 0.0, "blink": True, "look": {"mode": "camera"},
+                          "mouth_open": 0.0, "blink": True, "look": {},
                           "anim": None}}
-        self.camera = {"pos": [0, 1, -3], "rot": [0, 0, 0], "fov": 30.0}
+        self.camera = {"target": [0, 1, 0], "angle": [0, 0, 0], "distance": 3.0, "fov": 23.0}
         self.members = {}
         self.frames = 0
         self.history = []
@@ -66,13 +66,21 @@ def handle(st, req):
             _char(st, req)["blink"] = req["enabled"]
             return req["enabled"]
         if cmd == "set_look":
-            _char(st, req)["look"] = {"mode": req["mode"], "target": req.get("target")}
+            _char(st, req)["look"] = {k: req[k] for k in ("eyes", "neck") if k in req}
             return True
+        if cmd == "get_state":
+            c = _char(st, req)
+            return {"eyebrow_ptn": c["expression"]["eyebrow"], "eyes_ptn": c["expression"]["eyes"],
+                    "mouth_ptn": c["expression"]["mouth"], "mouth_open_max": c["mouth_open"],
+                    "eyes_blink": c["blink"], "look_eyes_ptn": c["look"].get("eyes", 0),
+                    "look_neck_ptn": c["look"].get("neck", 0),
+                    "camera": {"target": st.camera.get("target", [0, 1, 0]), "angle": st.camera.get("angle", [0, 0, 0]),
+                               "dir": [0, 0, -st.camera.get("distance", 3.0)], "fov": st.camera.get("fov", 23.0)}}
         if cmd == "set_anim":
             _char(st, req)["anim"] = [req["group"], req["category"], req["no"]]
             return True
         if cmd == "set_camera":
-            st.camera.update({k: req[k] for k in ("pos", "rot", "fov") if k in req})
+            st.camera.update({k: req[k] for k in ("target", "angle", "distance", "fov") if k in req})
             return st.camera
         if cmd == "load_scene":
             return {"loaded": req["path"]}

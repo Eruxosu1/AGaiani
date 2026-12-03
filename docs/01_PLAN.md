@@ -6,10 +6,10 @@
 Человек не настраивает Studio и не снимает клипы: программа сама управляет параметрами Ани, сама снимает и оценивает кадры, управляет ей нейросеть. Старая ручная инструкция `docs/08_NEXT_STEPS.md` остаётся запасным путём.
 
 ## Следующие шаги (начните отсюда)
-1. **D1.** Собрать и поставить плагин: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-plugin.ps1 -Deploy`; в Mod Organizer F5 и галочка `[plugs]AniBridge`; запустить Studio через Mod Organizer, загрузить Main.
-2. **D2.** `python -m tools.bridge.probe_api`: программа сама составит отчёт по параметрам лица, рта, взгляда, анимаций, камеры (`renders/api_probe/`).
-3. Прислать нейросети вывод шагов 1-2: она реализует недостающие команды плагина и заполнит `character/emotions.json`.
-4. Дальше всё делает программа: съёмка (D3), Critic и калибровка (D4), образ Ани (D5), шорт из события (D6).
+1. Закрыть Studio, собрать плагин 0.2: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-plugin.ps1 -Deploy`; запустить Studio через Mod Organizer, загрузить Main.
+2. `python -m tools.bridge.selftest`: программа сама подвигает рот, мимику, камеру, снимет кадры и проверит прозрачность (`renders/selftest/selftest.md`).
+3. Прислать `selftest.md`: по нему доделываются съёмка кадров (D3) и калибровка (D4: эмоции, взгляд).
+4. Дальше всё делает программа: Critic и калибровка (D4), образ Ани (D5), шорт из события (D6).
 
 ## Этап A: визуал и библиотека клипов (без кода)
 - [x] Собрать MOHS2 и просканировать (`tools/mohs2/scan_mohs2.py`)
@@ -43,8 +43,8 @@
 - [x] Рот по громкости: WAV -> кривая 0..1 (`tools/brain/lipsync.py`)
 - [x] Director (LLM -> проверенный сценарий) и Executor (сценарий -> команды) (`tools/brain/`), проверено на mock
 - [x] Код плагина 0.1: TCP на 127.0.0.1, `ping`, `introspect`, `list_chars`, `get_member`, `set_member`, `invoke` (**не собирался**)
-- [ ] D1: собрать плагин и получить `ping` из Studio (`scripts/build-plugin.ps1 -Deploy`)
-- [ ] D2: `probe_api.py` на живой Studio, отчёт по API; реализовать `set_expression`, `set_mouth_open`, `set_look`, `set_blink`, `set_anim`, `set_camera`
+- [x] D1: плагин собран, `ping` и `list_chars` отвечают из Studio (Unity 2018.4.11)
+- [x] D2: `probe_api.py` на живой Studio, отчёт получен; команды лица, рта, взгляда, моргания, анимации, камеры и кадра написаны в плагине 0.2 (проверка: `tools/bridge/selftest.py`)
 - [ ] D3: `render_frame` и `render_sequence` (фиксированный шаг, звук), первый клип без ручной работы
 - [ ] D4: Critic (VLM) и калибровка эмоций, краёв волос, шва цикла; автосъёмка библиотеки клипов
 - [ ] D5: образ Ани параметрами (рабочий вариант B), аудит `audit_card.py`

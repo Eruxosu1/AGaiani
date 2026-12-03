@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Text.RegularExpressions;
+using UnityEngine;
 
 namespace AniBridge
 {
@@ -68,6 +69,21 @@ namespace AniBridge
             object inst = GetMember(null, st, "Instance");
             if (inst == null) throw new Exception("Studio.Studio.Instance пока null (сцена не загружена)");
             return GetMember(inst, null, "dicObjectCtrl");
+        }
+
+        public static object StudioInstance()
+        {
+            var st = FindType("Studio.Studio");
+            if (st == null) throw new Exception("Studio.Studio не найден: плагин запущен не в StudioNEOV2?");
+            object inst = GetMember(null, st, "Instance");
+            if (inst == null) throw new Exception("Studio.Studio.Instance пока null");
+            return inst;
+        }
+
+        public static object FindChar(int key)
+        {
+            foreach (var kv in Chars()) if (kv.Key == key) return kv.Value;
+            throw new Exception("нет персонажа с ключом " + key);
         }
 
         public static List<KeyValuePair<int, object>> Chars()
@@ -186,6 +202,15 @@ namespace AniBridge
         public static object Conv(object v, Type t)
         {
             if (v == null) return null;
+            if (t == typeof(Vector3))
+            {
+                var l = v as IList;
+                if (l != null && l.Count == 3)
+                    return new Vector3(Convert.ToSingle(l[0], System.Globalization.CultureInfo.InvariantCulture),
+                                       Convert.ToSingle(l[1], System.Globalization.CultureInfo.InvariantCulture),
+                                       Convert.ToSingle(l[2], System.Globalization.CultureInfo.InvariantCulture));
+                throw new Exception("Vector3 ожидается как список из 3 чисел");
+            }
             if (t.IsInstanceOfType(v)) return v;
             if (t.IsEnum) return v is string ? Enum.Parse(t, (string)v, true) : Enum.ToObject(t, Convert.ToInt64(v));
             var u = Nullable.GetUnderlyingType(t);
@@ -198,6 +223,7 @@ namespace AniBridge
         {
             if (o == null || o is bool || o is string || o is int || o is long || o is double || o is float || o is short || o is byte) return o;
             if (o.GetType().IsEnum) return o.ToString();
+            if (o is Vector3) { var v3 = (Vector3)o; return new List<object> { (double)v3.x, (double)v3.y, (double)v3.z }; }
             if (depth < 2 && !(o is IDictionary))
             {
                 var en = o as IEnumerable;

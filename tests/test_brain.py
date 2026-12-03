@@ -144,3 +144,11 @@ def test_director_plan_applies_fit():
                                                    {"t": 7, "do": "pause", "seconds": 2}]})
     s = director.Director(lambda p: ans, EMO, GEST).plan("x")
     assert len(s["actions"]) == 1 and s["actions"][0]["t"] <= 1.5
+
+
+def test_look_uses_table_or_warns():
+    script = {"say": "", "actions": [{"t": 0.0, "do": "look", "mode": "camera"}]}
+    f, w = executor.build_timeline(script, 10, [0.0], EMO, look={"camera": {"eyes": 1, "neck": 2}})
+    assert f[0][0] == {"cmd": "set_look", "eyes": 1, "neck": 2} and not w
+    f, w = executor.build_timeline(script, 10, [0.0], EMO, look=executor.load_look())
+    assert any("не откалиброван" in x for x in w)

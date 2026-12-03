@@ -66,3 +66,35 @@ def test_probe_writes_report(server, tmp_path):
     assert (tmp_path / "probe" / "summary.md").exists()
     assert any(k.startswith("ChaControl/") for k in rep["found"])
     assert (tmp_path / "probe" / "ChaControl.mouth.json").exists()
+
+
+def test_selftest_on_mock(server, tmp_path):
+    from tools.bridge import selftest
+    with AniClient(port=server.port) as c:
+        rep, frames = selftest.run(c, str(tmp_path / "st"))
+    txt = rep.text()
+    assert "ОШИБКА" not in txt and "СБОЙ" not in txt
+    assert {"mouth0", "mouth1", "face1", "cam_fov"} <= set(frames)
+    assert any(r[0].startswith("альфа-канал") and "alpha_min" in r[2] for r in rep.rows)
+
+
+def test_selftest_without_chars(server, tmp_path):
+    from tools.bridge import selftest
+    server.state.chars.clear()
+    with AniClient(port=server.port) as c:
+        rep, frames = selftest.run(c, str(tmp_path / "st"))
+    assert "загрузите Main" in rep.text() and not frames
+
+
+def test_frame_diff_and_alpha(tmp_path):
+    from PIL import Image
+    from tools.bridge import selftest
+    a, b = tmp_path / "a.png", tmp_path / "b.png"
+    Image.new("RGBA", (4, 4), (0, 0, 0, 0)).save(a)
+    Image.new("RGBA", (4, 4), (255, 255, 255, 255)).save(b)
+    assert selftest.frame_diff(str(a), str(a)) == 0
+    assert selftest.frame_diff(str(a), str(b)) > 0
+    st = selftest.alpha_stats(str(a))
+    assert st["transparent_pct"] == 100.0
+    Image.new("RGB", (4, 4)).save(tmp_path / "c.png")
+    assert "нет альфа" in selftest.alpha_stats(str(tmp_path / "c.png"))["alpha"]

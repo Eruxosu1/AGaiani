@@ -7,9 +7,8 @@
 Ответ:   {"id": 1, "ok": true, "result": {...}}  или  {"id": 1, "ok": false, "error": "..."}
 
 status команды:
-  "core"    - реализована в плагине (C#) и работает через отражение (reflection), не зависит от версий игры
-  "planned" - будет реализована в плагине после исследования API (tools/bridge/probe_api.py);
-              пока её умеет только mock_server.py, чтобы отлаживать «мозг» без игры
+  "core"    - реализована в плагине (C#, reflection); имена методов подтверждены отчётом probe_api (2026-12-03)
+  "planned" - ещё не реализована в плагине; пока её умеет только mock_server.py, чтобы отлаживать «мозг» без игры
 """
 PORT = 37201
 VERSION = 1
@@ -50,39 +49,44 @@ COMMANDS = {
         "doc": "Вызвать метод по пути, например path='chactrl:3', method='ChangeMouthPtn', args=[2, true].",
         "args": {"path": _a("str", True), "method": _a("str", True), "args": _a("list", False)},
     },
+    "get_state": {
+        "status": "core",
+        "doc": "Текущие шаблоны лица, открытие рта, моргание, взгляд и камера (для проверки и журнала).",
+        "args": {"char": _a("int", True, min=0)},
+    },
     "set_expression": {
-        "status": "planned",
+        "status": "core",
         "doc": "Шаблоны лица: брови, глаза, рот (номера из игры).",
         "args": {"char": _a("int", True, min=0), "eyebrow": _a("int", False, min=0),
                  "eyes": _a("int", False, min=0), "mouth": _a("int", False, min=0)},
     },
     "set_mouth_open": {
-        "status": "planned",
+        "status": "core",
         "doc": "Открытие рта 0..1 (для синхронизации с голосом).",
         "args": {"char": _a("int", True, min=0), "value": _a("float", True, min=0.0, max=1.0)},
     },
     "set_blink": {
-        "status": "planned", "doc": "Автоматическое моргание вкл/выкл.",
+        "status": "core", "doc": "Автоматическое моргание вкл/выкл.",
         "args": {"char": _a("int", True, min=0), "enabled": _a("bool", True)},
     },
     "set_look": {
-        "status": "planned", "doc": "Взгляд: режим и точка в пространстве (x, y, z).",
-        "args": {"char": _a("int", True, min=0), "mode": _a("str", True, choices=["camera", "point", "none"]),
-                 "target": _a("list", False)},
+        "status": "core", "doc": "Взгляд: номера шаблонов глаз и шеи Studio (какой номер = «в камеру», выясняет калибровка).",
+        "args": {"char": _a("int", True, min=0), "eyes": _a("int", False, min=0), "neck": _a("int", False, min=0)},
     },
     "set_anim": {
-        "status": "planned", "doc": "Анимация персонажа (группа, категория, номер из списка Studio).",
+        "status": "core", "doc": "Анимация персонажа (группа, категория, номер из списка Studio).",
         "args": {"char": _a("int", True, min=0), "group": _a("int", True, min=0),
                  "category": _a("int", True, min=0), "no": _a("int", True, min=0)},
     },
     "set_camera": {
-        "status": "planned", "doc": "Камера: позиция, поворот, угол обзора.",
-        "args": {"pos": _a("list", True), "rot": _a("list", True), "fov": _a("float", False, min=5.0, max=120.0)},
+        "status": "core", "doc": "Камера Studio: точка, на которую смотрит (target), углы (angle), расстояние до неё (distance), угол обзора.",
+        "args": {"target": _a("list", True), "angle": _a("list", True), "distance": _a("float", True, min=0.0),
+                 "fov": _a("float", False, min=5.0, max=120.0)},
     },
     "load_scene": {"status": "planned", "doc": "Загрузить сцену Studio по пути.",
                    "args": {"path": _a("str", True)}},
     "render_frame": {
-        "status": "planned", "doc": "Снять один кадр PNG RGBA (Composite) в файл.",
+        "status": "core", "doc": "Снять кадр через Studio (GameScreenShot.Capture) в файл PNG; размер задаёт Studio, не команда.",
         "args": {"path": _a("str", True), "width": _a("int", False, min=16, max=8192),
                  "height": _a("int", False, min=16, max=8192)},
     },

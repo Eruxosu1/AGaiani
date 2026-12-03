@@ -103,6 +103,29 @@ class AniClient:
                 a[k] = v
         return self.call("set_expression", **a)
 
+    def get_state(self, char):
+        return self.call("get_state", char=char)
+
+    def set_blink(self, char, enabled):
+        return self.call("set_blink", char=char, enabled=bool(enabled))
+
+    def set_look(self, char, eyes=None, neck=None):
+        a = {"char": char}
+        if eyes is not None:
+            a["eyes"] = eyes
+        if neck is not None:
+            a["neck"] = neck
+        return self.call("set_look", **a)
+
+    def set_anim(self, char, group, category, no):
+        return self.call("set_anim", char=char, group=group, category=category, no=no)
+
+    def set_camera(self, target, angle, distance, fov=None):
+        a = {"target": list(target), "angle": list(angle), "distance": float(distance)}
+        if fov is not None:
+            a["fov"] = float(fov)
+        return self.call("set_camera", **a)
+
     def render_frame(self, path, width=None, height=None):
         a = {"path": path}
         if width:

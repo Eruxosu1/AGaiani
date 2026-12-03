@@ -1,0 +1,15 @@
+{
+  "_status": "uncalibrated: номера шаблонов взгляда Studio (ChangeLookEyesPtn / ChangeLookNeckPtn) пока неизвестны; определяются калибровкой",
+  "camera": {
+    "eyes": null,
+    "neck": null
+  },
+  "point": {
+    "eyes": null,
+    "neck": null
+  },
+  "none": {
+    "eyes": null,
+    "neck": null
+  }
+}

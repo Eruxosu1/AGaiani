@@ -1,7 +1,8 @@
-// AniBridge 0.1: локальный TCP-сервер (127.0.0.1) внутри Studio. Протокол: docs/09_AUTONOMY.md, tools/bridge/protocol.py.
-// Одна строка = один JSON. Все команды выполняются в главном потоке Unity (Update), сеть читается в фоновых потоках.
-// СТАТУС: не собиралось и не запускалось (в среде разработки нет .NET и игры). Первая сборка: scripts\build-plugin.ps1.
+// AniBridge 0.2: локальный TCP-сервер (127.0.0.1) внутри Studio. Протокол: docs/09_AUTONOMY.md, tools/bridge/protocol.py.
+// Одна строка = один JSON. Команды выполняются в главном потоке Unity (Update), сеть читается в фоновых потоках.
+// Имена методов игры взяты из отчёта probe_api (digest.md, 2026-12-03). Игровые типы вызываются через reflection.
 using System;
+using System.Collections;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
@@ -20,7 +21,7 @@ namespace AniBridge
     public class AniBridgePlugin : BaseUnityPlugin
     {
         public const string Guid = "agaiani.anibridge";
-        public const string Version = "0.1.0";
+        public const string Version = "0.2.0";
         public const int Protocol = 1;
 
         ConfigEntry<int> _port;
@@ -32,7 +33,7 @@ namespace AniBridge
         class Job
         {
             public string Line;
-            public string Response;
+            public string Response;   // null после Dispatch = ответ придёт позже (корутина)
             public ManualResetEventSlim Done = new ManualResetEventSlim(false);
         }
 
@@ -66,9 +67,9 @@ namespace AniBridge
             int n = 0;
             while (n++ < 16 && _jobs.TryDequeue(out j))
             {
-                try { j.Response = Dispatch(j.Line); }
+                try { j.Response = Dispatch(j); }
                 catch (Exception e) { j.Response = Err(null, e.Message); }
-                j.Done.Set();
+                if (j.Response != null) j.Done.Set();
             }
         }
 
@@ -98,7 +99,7 @@ namespace AniBridge
                         if (line.Trim().Length == 0) continue;
                         var job = new Job { Line = line };
                         _jobs.Enqueue(job);
-                        w.WriteLine(job.Done.Wait(30000) ? job.Response : Err(null, "таймаут: главный поток Studio не отвечает"));
+                        w.WriteLine(job.Done.Wait(60000) ? job.Response : Err(null, "таймаут: Studio не ответила за 60 с"));
                     }
                 }
             }
@@ -106,7 +107,7 @@ namespace AniBridge
             catch (Exception e) { Logger.LogWarning("AniBridge клиент: " + e.Message); }
         }
 
-        // ---------- команды (главный поток) ----------
+        // ---------- помощники ----------
         static string Err(object id, string msg)
         {
             return MiniJson.Serialize(new Dictionary<string, object> { { "id", id }, { "ok", false }, { "error", msg } });
@@ -124,10 +125,56 @@ namespace AniBridge
             return Convert.ToString(v);
         }
 
-        string Dispatch(string line)
+        static bool Has(Dictionary<string, object> d, string k)
+        {
+            object v;
+            return d.TryGetValue(k, out v) && v != null;
+        }
+
+        static List<object> L(params object[] a) { return new List<object>(a); }
+
+        static object Oci(Dictionary<string, object> req) { return Reflect.FindChar(Convert.ToInt32(req["char"])); }
+
+        static object Cha(object oci) { return Reflect.GetMember(oci, null, "charInfo"); }
+
+        static object CamCtrl() { return Reflect.GetMember(Reflect.StudioInstance(), null, "cameraCtrl"); }
+
+        static void Try(Dictionary<string, object> d, string key, Func<object> f)
+        {
+            try { d[key] = Reflect.ToJsonable(f()); }
+            catch (Exception e) { d[key] = "ошибка: " + e.Message; }
+        }
+
+        static Dictionary<string, object> State(object oci)
+        {
+            var cha = Cha(oci);
+            var d = new Dictionary<string, object>();
+            Try(d, "eyebrow_ptn", () => Reflect.Invoke(cha, "GetEyebrowPtn", null));
+            Try(d, "eyes_ptn", () => Reflect.Invoke(cha, "GetEyesPtn", null));
+            Try(d, "mouth_ptn", () => Reflect.Invoke(cha, "GetMouthPtn", null));
+            Try(d, "mouth_open_max", () => Reflect.Invoke(cha, "GetMouthOpenMax", null));
+            Try(d, "eyes_blink", () => Reflect.Invoke(cha, "GetEyesBlinkFlag", null));
+            Try(d, "look_eyes_ptn", () => Reflect.Invoke(cha, "GetLookEyesPtn", null));
+            Try(d, "look_neck_ptn", () => Reflect.Invoke(cha, "GetLookNeckPtn", null));
+            d["camera"] = CamState();
+            return d;
+        }
+
+        static Dictionary<string, object> CamState()
+        {
+            var cam = new Dictionary<string, object>();
+            Try(cam, "target", () => Reflect.GetMember(CamCtrl(), null, "TargetPos"));
+            Try(cam, "angle", () => Reflect.GetMember(CamCtrl(), null, "CameraAngle"));
+            Try(cam, "dir", () => Reflect.GetMember(CamCtrl(), null, "CameraDir"));
+            Try(cam, "fov", () => Reflect.GetMember(CamCtrl(), null, "CameraFov"));
+            return cam;
+        }
+
+        // ---------- команды (главный поток) ----------
+        string Dispatch(Job job)
         {
             Dictionary<string, object> req;
-            try { req = MiniJson.Parse(line) as Dictionary<string, object>; }
+            try { req = MiniJson.Parse(job.Line) as Dictionary<string, object>; }
             catch (Exception e) { return Err(null, "битый JSON: " + e.Message); }
             if (req == null) return Err(null, "ожидался JSON-объект");
             object id;
@@ -170,8 +217,49 @@ namespace AniBridge
                         object target = Reflect.ResolvePath(S(req, "path"));
                         return Ok(id, Reflect.ToJsonable(Reflect.Invoke(target, S(req, "method"), a as List<object>)));
                     }
+
+                    // ----- высокоуровневые команды (имена методов из digest.md) -----
+                    case "get_state":
+                        return Ok(id, State(Oci(req)));
+                    case "set_mouth_open":
+                        Reflect.Invoke(Oci(req), "ChangeMouthOpen", L(req["value"]));
+                        return Ok(id, req["value"]);
+                    case "set_expression":
+                    {
+                        var oci = Oci(req);
+                        var cha = Cha(oci);
+                        if (Has(req, "eyebrow")) Reflect.Invoke(cha, "ChangeEyebrowPtn", L(req["eyebrow"], true));
+                        if (Has(req, "eyes")) Reflect.Invoke(cha, "ChangeEyesPtn", L(req["eyes"], true));
+                        if (Has(req, "mouth")) Reflect.Invoke(oci, "ChangeMouthPtn", L(req["mouth"]));
+                        return Ok(id, State(oci));
+                    }
+                    case "set_blink":
+                        Reflect.Invoke(Oci(req), "ChangeBlink", L(req["enabled"]));
+                        return Ok(id, req["enabled"]);
+                    case "set_look":
+                    {
+                        var oci = Oci(req);
+                        if (Has(req, "eyes")) Reflect.Invoke(oci, "ChangeLookEyesPtn", L(req["eyes"], true));
+                        if (Has(req, "neck")) Reflect.Invoke(oci, "ChangeLookNeckPtn", L(req["neck"]));
+                        return Ok(id, State(oci));
+                    }
+                    case "set_anim":
+                        Reflect.Invoke(Oci(req), "LoadAnime", L(req["group"], req["category"], req["no"], 0.0));
+                        return Ok(id, true);
+                    case "set_camera":
+                    {
+                        var cc = CamCtrl();
+                        Reflect.SetMember(cc, "TargetPos", req["target"]);
+                        Reflect.SetMember(cc, "CameraAngle", req["angle"]);
+                        Reflect.SetMember(cc, "CameraDir", L(0.0, 0.0, -Convert.ToDouble(req["distance"], System.Globalization.CultureInfo.InvariantCulture)));
+                        if (Has(req, "fov")) Reflect.SetMember(cc, "CameraFov", req["fov"]);
+                        return Ok(id, CamState());
+                    }
+                    case "render_frame":
+                        StartCoroutine(RenderCo(job, id, S(req, "path")));
+                        return null; // ответ отправит корутина
                     default:
-                        return Err(id, "команда " + cmd + " ещё не реализована в плагине (в протоколе status=planned); используйте invoke/set_member");
+                        return Err(id, "команда " + cmd + " не реализована в плагине (в протоколе status=planned); используйте invoke/set_member");
                 }
             }
             catch (Exception e)
@@ -183,6 +271,59 @@ namespace AniBridge
         void NeedDirect()
         {
             if (!_direct.Value) throw new Exception("прямой доступ выключен в настройках плагина (DirectAccess=false)");
+        }
+
+        // Кадр: Studio.Studio.Instance.gameScreenShot.Capture(path) пишет PNG позже, в конце кадра: ждём файл.
+        IEnumerator RenderCo(Job j, object id, string path)
+        {
+            try
+            {
+                string dir = Path.GetDirectoryName(Path.GetFullPath(path));
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                if (File.Exists(path)) File.Delete(path);
+                object gss = Reflect.GetMember(Reflect.StudioInstance(), null, "gameScreenShot");
+                Reflect.Invoke(gss, "Capture", L(path));
+            }
+            catch (Exception e)
+            {
+                j.Response = Err(id, "Capture: " + e.Message);
+                j.Done.Set();
+                yield break;
+            }
+            float t0 = Time.realtimeSinceStartup;
+            long last = -1;
+            while (Time.realtimeSinceStartup - t0 < 20f)
+            {
+                yield return null;
+                if (File.Exists(path))
+                {
+                    long len = new FileInfo(path).Length;
+                    if (len > 0 && len == last) break;
+                    last = len;
+                }
+            }
+            if (!File.Exists(path))
+            {
+                j.Response = Err(id, "файл не появился за 20 с: " + path + " (Capture мог сохранить в другую папку)");
+                j.Done.Set();
+                yield break;
+            }
+            int w = 0, h = 0;
+            try
+            {
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    var b = new byte[24];
+                    if (fs.Read(b, 0, 24) == 24)
+                    {
+                        w = (b[16] << 24) | (b[17] << 16) | (b[18] << 8) | b[19];
+                        h = (b[20] << 24) | (b[21] << 16) | (b[22] << 8) | b[23];
+                    }
+                }
+            }
+            catch { }
+            j.Response = Ok(id, new Dictionary<string, object> { { "path", path }, { "bytes", new FileInfo(path).Length }, { "width", w }, { "height", h } });
+            j.Done.Set();
         }
     }
 }

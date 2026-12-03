@@ -2,6 +2,13 @@
 
 Формат: дата, что сделано. Новые записи сверху. Патчи, которые накатываются через `scripts\apply-patch.ps1`, вносят сюда строку.
 
+## 2026-12-03 - плагин 0.2: управление лицом, ртом, камерой, кадром
+- `aibridge/Plugin.cs` 0.2: `get_state`, `set_mouth_open`, `set_expression`, `set_blink`, `set_look`, `set_anim`, `set_camera`, `render_frame` по именам методов из отчёта `probe_api`; кадр снимается корутиной через `gameScreenShot.Capture`.
+- Протокол: `set_look` теперь по номерам шаблонов глаз и шеи; `set_camera` по точке, углам, расстоянию и fov; новая команда `get_state`.
+- `tools/bridge/selftest.py`: самопроверка на живой Studio с отчётом `selftest.md` (значения принимаются, кадры различаются, есть ли альфа).
+- `character/look.json`: таблица взгляда (пока null); `executor.py` берёт номера из неё.
+- 38 тестов проходят.
+
 ## 2026-12-03 - исправление сборки плагина, проверка режиссёра
 - `aibridge/AniBridge.csproj`: ссылка на `UnityEngine.dll` (исправляет CS0012 про MonoBehaviour); `scripts/build-plugin.ps1` проверяет наличие этого файла.
 - `python -m tools.brain.director "событие"`: проверка режиссёра на реальной Ollama.

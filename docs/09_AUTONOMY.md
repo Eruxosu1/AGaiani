@@ -13,10 +13,11 @@
 
 | Слой | Где | Что делает | Статус |
 |---|---|---|---|
-| AniBridge | `aibridge/` (C#) | Сервер в Studio: выполняет команды, показывает, какие параметры есть (`introspect`), читает и пишет любой член объекта персонажа по пути | код написан, **не собирался** |
+| AniBridge | `aibridge/` (C#) | Сервер в Studio: рот, мимика, моргание, взгляд, анимация, камера, кадр; `introspect`, `get_member`, `set_member`, `invoke` | 0.1 собран и отвечает в Studio (`ping`, `list_chars`); 0.2 (команды выше) **написан, но не запускался** |
 | Протокол | `tools/bridge/protocol.py` | Список команд, проверка аргументов, каталог для нейросети | работает, тесты |
 | Клиент и mock | `tools/bridge/client.py`, `mock_server.py` | Вызов команд из Python, журнал сессии; поддельная Studio без игры | работает, тесты |
-| Самоисследование | `tools/bridge/probe_api.py` | Опрашивает плагин по темам (лицо, рот, взгляд, моргание, анимация, камера, съёмка) и пишет отчёт | работает на mock; на игре не запускался |
+| Самоисследование | `tools/bridge/probe_api.py` | Опрашивает плагин по темам и пишет `digest.md` | работает на живой Studio (отчёт получен 2026-12-03) |
+| Самопроверка | `tools/bridge/selftest.py` | Двигает рот, мимику, камеру, снимает кадры, проверяет различия и прозрачность, пишет `selftest.md` | работает на mock; на игре не запускалась |
 | Рот под голос | `tools/brain/lipsync.py` | WAV -> открытие рта 0..1 на каждый кадр | работает, тесты |
 | Director | `tools/brain/director.py` | LLM (Ollama, `qwen2.5:7b`) выдаёт сценарий; проверка по белому списку, повтор при ошибке | работает с подставной моделью; с реальной не пробовали |
 | Executor | `tools/brain/executor.py` | Сценарий + кривая рта -> покадровый план -> команды | работает на mock |
@@ -30,7 +31,7 @@
 - GPU одна: LLM/VLM, Real-ESRGAN и рендер Studio по очереди (см. `docs/06_TGKAI_INTEGRATION.md`).
 
 ## Как программа «изучает все параметры»
-1. `introspect` выдаёт методы, свойства и поля типов игры (`ChaControl`, `OCIChar`, ...). Первые подозреваемые на лицо и рот (имена **предположения**, проверяются отчётом): `ChangeEyebrowPtn`, `ChangeEyesPtn`, `ChangeMouthPtn`, `ChangeMouthOpenMax`, `ChangeLookEyesPtn`.
+1. `introspect` выдаёт методы, свойства и поля типов игры. Подтверждено отчётом: `ChaControl.ChangeEyebrowPtn/ChangeEyesPtn(ptn, blend)`, `OCIChar.ChangeMouthPtn(ptn)`, `OCIChar.ChangeMouthOpen(float)`, `OCIChar.ChangeBlink(bool)`, `OCIChar.ChangeLookEyesPtn(ptn, force)`, `ChangeLookNeckPtn(ptn)`, `OCIChar.LoadAnime(group, category, no, time)`, `Studio.cameraCtrl` (`TargetPos`, `CameraAngle`, `CameraDir`, `CameraFov`), `Studio.gameScreenShot.Capture(path)` (есть поле `modeARGB`).
 2. `probe_api.py` собирает всё по темам в `renders/api_probe/`. Эти файлы читает нейросеть или человек и фиксирует реальные имена.
 3. Команды со статусом `planned` в `protocol.py` реализуются в плагине по найденным именам. До этого их заменяет `invoke` и `set_member`.
 4. Калибровка эмоций: программа перебирает номера шаблонов, снимает кадр, Critic описывает эмоцию; подходящие номера записываются в `character/emotions.json`.
@@ -46,8 +47,8 @@
 Только однократное: поставить галочку `[plugs]AniBridge` в Mod Organizer (F5) и запускать Studio через него. Позже и это уберём: скрипт запуска Studio через Mod Organizer.
 
 ## Порядок работ (этап D)
-- **D1.** Собрать и запустить плагин: `scripts\build-plugin.ps1 -Deploy`, проверка `ping`. *Нужны вы: запустить скрипт и прислать вывод.*
-- **D2.** Запустить `python -m tools.bridge.probe_api`, получить отчёт по API. Нейросеть читает отчёт и реализует `set_expression`, `set_mouth_open`, `set_look`, `set_blink`.
+- **D1.** ~~Собрать и запустить плагин~~ готово: `ping` и `list_chars` работают в Studio.
+- **D2.** ~~Отчёт по API~~ готово; команды `set_expression`, `set_mouth_open`, `set_look`, `set_blink`, `set_anim`, `set_camera`, `render_frame` написаны в плагине 0.2. *Проверка: `python -m tools.bridge.selftest` на живой Studio.*
 - **D3.** Съёмка кадров по команде: `render_frame` и `render_sequence` (фиксированный шаг, звук). Первый реальный клип без участия человека.
 - **D4.** Критик (VLM) и калибровка: эмоции, края волос, шов цикла. Автосъёмка библиотеки клипов.
 - **D5.** Образ Ани: программа собирает карточку (причёска, цвет, одежда) через те же параметры и проверяет `audit_card.py`. Рабочий образ: B (энергичная стримерша), меняется параметрами.
