@@ -153,7 +153,7 @@ namespace AniBridge
                     {
                         var list = new List<object>();
                         foreach (var kv in Reflect.Chars())
-                            list.Add(new Dictionary<string, object> { { "key", kv.Key }, { "name", Reflect.CharName(kv.Value) } });
+                            list.Add(new Dictionary<string, object> { { "key", kv.Key }, { "name", Reflect.CharName(kv.Value) }, { "type", kv.Value.GetType().Name } });
                         return Ok(id, list);
                     }
                     case "get_member":

@@ -76,8 +76,15 @@ namespace AniBridge
             var dic = StudioObjects() as IDictionary;
             if (dic == null) throw new Exception("dicObjectCtrl не словарь");
             foreach (DictionaryEntry e in dic)
-                if (e.Value != null && e.Value.GetType().Name == "OCIChar") res.Add(new KeyValuePair<int, object>(Convert.ToInt32(e.Key), e.Value));
+                if (e.Value != null && IsOciChar(e.Value)) res.Add(new KeyValuePair<int, object>(Convert.ToInt32(e.Key), e.Value));
             return res;
+        }
+
+        // реальные типы: OCICharFemale / OCICharMale, наследники OCIChar
+        static bool IsOciChar(object o)
+        {
+            for (var t = o.GetType(); t != null; t = t.BaseType) if (t.Name == "OCIChar") return true;
+            return false;
         }
 
         public static string CharName(object oci)

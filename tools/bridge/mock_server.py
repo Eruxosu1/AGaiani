@@ -42,7 +42,8 @@ def handle(st, req):
             return {"plugin": "MockStudio", "version": "mock", "protocol": protocol.VERSION}
         if cmd == "introspect":
             return {"target": req["target"], "note": "mock",
-                    "members": [{"kind": "method", "name": "Change" + req.get("filter", "X") + "Ptn", "sig": "void (int, bool)"}]}
+                    "members": [{"kind": "method", "name": "Change" + req.get("filter", "X") + "Ptn", "sig": "void (int, bool)"},
+                                {"kind": "field", "name": "mouthPtn", "sig": "Int32"}]}
         if cmd == "list_chars":
             return [{"key": k, "name": c["name"]} for k, c in st.chars.items()]
         if cmd == "get_member":

@@ -71,6 +71,24 @@ def validate_script(script, emotions, gestures):
     return {"say": say, "actions": clean}
 
 
+CHARS_PER_SEC = 13.0   # средняя скорость русской речи диктора, символов в секунду
+
+
+def speech_seconds(say):
+    return max(1.5, len(say) / CHARS_PER_SEC)
+
+
+def fit_to_speech(script):
+    """Действия не должны выходить за длину реплики: лишняя пауза в конце убирается, время зажимается."""
+    end = speech_seconds(script["say"])
+    acts = [dict(a) for a in script["actions"]]
+    while acts and acts[-1]["do"] == "pause":
+        acts.pop()
+    for a in acts:
+        a["t"] = round(min(a["t"], end), 2)
+    return {"say": script["say"], "actions": acts}
+
+
 def extract_json(text):
     """Достаёт JSON-объект из ответа модели (убирает ```json и лишний текст вокруг)."""
     text = re.sub(r"```(?:json)?", "", text).strip()
@@ -108,7 +126,7 @@ PROMPT = """Ты режиссёр ИИ-ведущей Ани (взрослая, 
 - {{"t": секунды, "do": "gesture", "name": одно из {gestures}}}
 - {{"t": секунды, "do": "look", "mode": "camera" | "point" | "none"}}
 - {{"t": секунды, "do": "pause", "seconds": число до 10}}
-Время t не убывает. Не больше {max_actions} действий. Не придумывай других полей.
+Время t не убывает и не больше длительности реплики (примерно 13 символов реплики в секунду). Не заканчивай паузой. Не больше {max_actions} действий. Не придумывай других полей.
 Тон: {persona}
 Событие: {event}
 """
@@ -126,7 +144,7 @@ class Director:
         for _ in range(self.retries + 1):
             fix = f"\nПрошлый ответ был отклонён: {err}. Исправь." if err else ""
             try:
-                return validate_script(extract_json(self.backend(prompt + fix)), self.emotions, self.gestures)
+                return fit_to_speech(validate_script(extract_json(self.backend(prompt + fix)), self.emotions, self.gestures))
             except ScriptError as e:
                 err = str(e)
         raise ScriptError(f"модель не дала верный сценарий: {err}")

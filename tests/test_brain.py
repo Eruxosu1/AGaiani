@@ -128,3 +128,19 @@ def test_director_cli_prints_script(capsys):
     director.main(["новая фигурка"], backend=fake)
     out = json.loads(capsys.readouterr().out)
     assert out["say"] == "Привет" and out["actions"][0]["name"] == "wave"
+
+
+def test_fit_to_speech_trims_tail_pause_and_clamps_time():
+    s = {"say": "Привет!", "actions": [{"t": 0, "do": "emotion", "name": "happy"},
+                                       {"t": 8.0, "do": "gesture", "name": "wave"},
+                                       {"t": 9.0, "do": "pause", "seconds": 2.0}]}
+    out = director.fit_to_speech(s)
+    assert [a["do"] for a in out["actions"]] == ["emotion", "gesture"]
+    assert out["actions"][1]["t"] == 1.5      # короткая реплика ~1.5 с
+
+
+def test_director_plan_applies_fit():
+    ans = json.dumps({"say": "Привет", "actions": [{"t": 6, "do": "look", "mode": "camera"},
+                                                   {"t": 7, "do": "pause", "seconds": 2}]})
+    s = director.Director(lambda p: ans, EMO, GEST).plan("x")
+    assert len(s["actions"]) == 1 and s["actions"][0]["t"] <= 1.5
