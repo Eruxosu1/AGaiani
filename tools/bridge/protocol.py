@@ -97,9 +97,13 @@ COMMANDS = {
     "load_scene": {"status": "planned", "doc": "Загрузить сцену Studio по пути.",
                    "args": {"path": _a("str", True)}},
     "render_frame": {
-        "status": "core", "doc": "Снять кадр PNG нужного размера (по умолчанию размер окна Studio); alpha=true: прозрачный фон. Через GameScreenShot.CreatePngScreen.",
+        "status": "core",
+        "doc": "Снять кадр PNG (как F11 у Screenshot Manager): размер и supersampling по умолчанию из его настроек, прозрачность по его режиму (composite). engine=builtin: запасной способ без прозрачности.",
         "args": {"path": _a("str", True), "width": _a("int", False, min=16, max=8192),
-                 "height": _a("int", False, min=16, max=8192), "alpha": _a("bool", False)},
+                 "height": _a("int", False, min=16, max=8192), "alpha": _a("bool", False),
+                 "alpha_mode": _a("str", False, "режим Screenshot Manager, например composite или none"),
+                 "downscale": _a("int", False, "supersampling, 1..4", min=1, max=4),
+                 "engine": _a("str", False, choices=["screencap", "builtin"])},
     },
 }
 

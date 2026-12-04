@@ -21,7 +21,7 @@ namespace AniBridge
     public class AniBridgePlugin : BaseUnityPlugin
     {
         public const string Guid = "agaiani.anibridge";
-        public const string Version = "0.3.1";
+        public const string Version = "0.4.0";
         public const int Protocol = 1;
 
         ConfigEntry<int> _port;
@@ -280,8 +280,20 @@ namespace AniBridge
                     }
                     case "render_frame":
                     {
-                        // Capture() у этой сборки файл не создаёт; берём байты PNG напрямую: CreatePngScreen(w, h, ARGB, cap)
                         string path = Path.GetFullPath(S(req, "path"));
+                        string engine = Has(req, "engine") ? S(req, "engine") : "screencap";
+                        if (engine == "screencap")
+                        {
+                            // как F11 у Screenshot Manager (Composite даёт прозрачность), но с нашим путём и размером; ответ придёт из корутины
+                            int sw = Has(req, "width") ? Convert.ToInt32(req["width"]) : 0;
+                            int sh = Has(req, "height") ? Convert.ToInt32(req["height"]) : 0;
+                            int sd = Has(req, "downscale") ? Convert.ToInt32(req["downscale"]) : 0;
+                            string sa = Has(req, "alpha_mode") ? S(req, "alpha_mode") : null;
+                            if (sa == null && Has(req, "alpha") && !Convert.ToBoolean(req["alpha"])) sa = "none";
+                            StartCoroutine(RenderScreencapCo(job, id, path, sw, sh, sd, sa));
+                            return null; // ответ отправит корутина
+                        }
+                        // запасной способ: байты PNG из GameScreenShot.CreatePngScreen (прозрачности не даёт)
                         int w = Has(req, "width") ? Convert.ToInt32(req["width"]) : Screen.width;
                         int h = Has(req, "height") ? Convert.ToInt32(req["height"]) : Screen.height;
                         bool argb = !Has(req, "alpha") || Convert.ToBoolean(req["alpha"]);
@@ -291,9 +303,7 @@ namespace AniBridge
                         byte[] png = Reflect.Invoke(gss, "CreatePngScreen", L(w, h, argb, false)) as byte[];
                         if (png == null || png.Length < 24) throw new Exception("CreatePngScreen вернула пустой результат");
                         File.WriteAllBytes(path, png);
-                        int pw = (png[16] << 24) | (png[17] << 16) | (png[18] << 8) | png[19];
-                        int ph = (png[20] << 24) | (png[21] << 16) | (png[22] << 8) | png[23];
-                        return Ok(id, new Dictionary<string, object> { { "path", path }, { "bytes", png.Length }, { "width", pw }, { "height", ph }, { "alpha", argb } });
+                        return Ok(id, PngInfo(path, png, engine));
                     }
                     default:
                         return Err(id, "команда " + cmd + " не реализована в плагине (в протоколе status=planned); используйте invoke/set_member");
@@ -303,6 +313,82 @@ namespace AniBridge
             {
                 return Err(id, e.Message);
             }
+        }
+
+        static Dictionary<string, object> PngInfo(string path, byte[] head, string engine)
+        {
+            int pw = 0, ph = 0;
+            if (head != null && head.Length >= 24)
+            {
+                pw = (head[16] << 24) | (head[17] << 16) | (head[18] << 8) | head[19];
+                ph = (head[20] << 24) | (head[21] << 16) | (head[22] << 8) | head[23];
+            }
+            return new Dictionary<string, object> { { "path", path }, { "bytes", new FileInfo(path).Length }, { "width", pw }, { "height", ph }, { "engine", engine } };
+        }
+
+        IEnumerator RenderScreencapCo(Job j, object id, string path, int reqW, int reqH, int reqDown, string alphaName)
+        {
+            yield return new WaitForEndOfFrame();
+            string error = null;
+            IEnumerator writer = null;
+            try
+            {
+                object sm = Reflect.ResolvePath("plugin:Screencap.ScreenshotManager");
+                int cw = reqW > 0 ? reqW : Convert.ToInt32(Reflect.Resolve(sm, "ResolutionX.Value"));
+                int ch = reqH > 0 ? reqH : Convert.ToInt32(Reflect.Resolve(sm, "ResolutionY.Value"));
+                int cd = reqDown > 0 ? reqDown : Convert.ToInt32(Reflect.Resolve(sm, "DownscalingRate.Value"));
+                object alpha;
+                if (alphaName == null) alpha = Reflect.Resolve(sm, "CaptureAlphaMode.Value");
+                else
+                {
+                    Type at = Reflect.FindType("Screencap.AlphaMode");
+                    if (at == null) throw new Exception("тип Screencap.AlphaMode не найден");
+                    alpha = Enum.Parse(at, alphaName, true);
+                }
+                string dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                if (File.Exists(path)) File.Delete(path);
+                object rt;
+                Reflect.Invoke(sm, "FirePreCapture", null);
+                try { rt = Reflect.Invoke(sm, "DoCaptureRender", L(cw, ch, cd, alpha)); }
+                finally { Reflect.Invoke(sm, "FirePostCapture", null); }
+                writer = Reflect.Invoke(sm, "WriteTex", L(rt, alpha, path)) as IEnumerator;
+                if (writer == null) error = "WriteTex не вернул корутину";
+            }
+            catch (Exception e) { error = e.Message; }
+            if (error != null)
+            {
+                j.Response = Err(id, "Screencap: " + error);
+                j.Done.Set();
+                yield break;
+            }
+            yield return StartCoroutine(writer);
+            float t0 = Time.realtimeSinceStartup;
+            long last = -1;
+            while (Time.realtimeSinceStartup - t0 < 20f)
+            {
+                if (File.Exists(path))
+                {
+                    long len = new FileInfo(path).Length;
+                    if (len > 0 && len == last) break;
+                    last = len;
+                }
+                yield return null;
+            }
+            if (!File.Exists(path))
+            {
+                j.Response = Err(id, "файл не появился за 20 с: " + path);
+                j.Done.Set();
+                yield break;
+            }
+            byte[] head = new byte[24];
+            try
+            {
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) fs.Read(head, 0, 24);
+            }
+            catch { }
+            j.Response = Ok(id, PngInfo(path, head, "screencap"));
+            j.Done.Set();
         }
 
         void NeedDirect()

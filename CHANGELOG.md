@@ -2,6 +2,10 @@
 
 Формат: дата, что сделано. Новые записи сверху. Патчи, которые накатываются через `scripts\apply-patch.ps1`, вносят сюда строку.
 
+## 2026-12-04 - съёмка кадра через Screenshot Manager (плагин 0.4.0)
+- `render_frame` по умолчанию идёт через `Screencap.ScreenshotManager` (`DoCaptureRender`, `WriteTex`): режим прозрачности и размер берутся из его настроек, но их можно задать командой (`width`, `height`, `downscale`, `alpha_mode`, `alpha`); `engine=builtin` оставляет прежний способ.
+- 42 теста проходят.
+
 ## 2026-12-04 - доступ к Screenshot Manager (плагин 0.3.1)
 - Результат selftest на живой Studio: камера, рот, лицо, кадры 540x960 работают; кадры непрозрачные.
 - Плагин 0.3.1: `find_types`, пути `plugin:`/`static:` (экземпляр плагина и статические члены), `get_state.mouth_open`.

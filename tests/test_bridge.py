@@ -130,3 +130,14 @@ def test_diag_screencap_on_mock(server, tmp_path):
     assert "CaptureAlphaMode" in text and "Проба прозрачности" in text
     assert "alpha_min" in text or "ошибка" in text
     assert "ScreenshotManager" in members
+
+
+def test_render_frame_new_args(server, tmp_path):
+    p = tmp_path / "x.png"
+    with AniClient(port=server.port) as c:
+        c.render_frame(str(p), 32, 32, alpha=True, alpha_mode="composite", downscale=2, engine="screencap")
+        with pytest.raises(BridgeError):
+            c.render_frame(str(p), engine="nope")
+        with pytest.raises(BridgeError):
+            c.render_frame(str(p), downscale=9)
+    assert p.exists()
