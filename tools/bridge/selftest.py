@@ -82,10 +82,10 @@ def run(client, out_dir, char=None):
 
     # рот
     rep.step("рот закрыт 0.0", lambda: client.set_mouth_open(char, 0.0))
-    rep.step("состояние после рта 0.0 (должно быть 0)", lambda: client.get_state(char).get("mouth_open_max"))
+    rep.step("mouth_open после 0.0 (должно быть 0)", lambda: client.get_state(char).get("mouth_open"))
     rep.step("кадр mouth0 (540x960, alpha)", lambda: shot("mouth0"))
     rep.step("рот открыт 1.0", lambda: client.set_mouth_open(char, 1.0))
-    rep.step("состояние после рта 1.0", lambda: client.get_state(char).get("mouth_open_max"))
+    rep.step("mouth_open после 1.0 (должно быть 1)", lambda: client.get_state(char).get("mouth_open"))
     rep.step("кадр mouth1", lambda: shot("mouth1"))
     if "mouth0" in frames and "mouth1" in frames:
         rep.step("разница кадров mouth0/mouth1 (>0: рот виден)", lambda: frame_diff(frames["mouth0"], frames["mouth1"]))

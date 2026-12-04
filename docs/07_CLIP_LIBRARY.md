@@ -25,6 +25,14 @@
 
 Рот у `talk_*` двигается общей петлёй, без точной привязки к голосу. Точная синхронизация губ появится в плагине AniBridge (этап D).
 
+## Автосъёмка (основной путь с 2026-12-04)
+Программа снимает и собирает клип сама, Studio должна быть запущена с AniBridge, персонаж в сцене:
+```
+python -m tools.brain.shoot --name idle --seconds 3 --loop
+python -m tools.brain.shoot --name wave --seconds 2.5 --anim <группа> <категория> <номер> --emotion happy
+```
+Номера анимаций даёт `python -m tools.bridge.catalog_anims` (`renders/anims/anims.md`). Ручная съёмка ниже остаётся запасным путём.
+
 ## Сборка клипа
 ```
 python tools/clip/build_clip.py "<папка_кадров>" --name idle --fps 30 --loop --emotion neutral

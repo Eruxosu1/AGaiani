@@ -20,7 +20,7 @@ class _State:
         self.members = {}
         self.frames = 0
         self.history = []
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
 
 
 def _char(st, req):
@@ -44,6 +44,23 @@ def handle(st, req):
             return {"target": req["target"], "note": "mock",
                     "members": [{"kind": "method", "name": "Change" + req.get("filter", "X") + "Ptn", "sig": "void (int, bool)"},
                                 {"kind": "field", "name": "mouthPtn", "sig": "Int32"}]}
+        if cmd == "list_anims":
+            items = [{"group": 0, "category": 0, "no": 0, "name": "立ち"}, {"group": 0, "category": 0, "no": 1, "name": "待機"},
+                     {"group": 0, "category": 1, "no": 0, "name": "手を振る"}]
+            return [i for i in items if req.get("group", i["group"]) == i["group"] and req.get("category", i["category"]) == i["category"]]
+        if cmd == "render_sequence":
+            import os
+            from PIL import Image
+            n, pad, start = req["count"], req.get("pad", 5), req.get("start_index", 0)
+            w, h = req.get("width", 64), req.get("height", 64)
+            plan = req.get("plan") or []
+            os.makedirs(req["out_dir"], exist_ok=True)
+            for i in range(n):
+                for op in (plan[i] if i < len(plan) else []):
+                    handle(st, {k: v for k, v in op.items()})
+                Image.new("RGBA", (w, h), (i * 7 % 256, 0, 0, 255 if i % 2 else 0)).save(os.path.join(req["out_dir"], f"{start + i:0{pad}d}.png"))
+                st.frames += 1
+            return {"count": n, "out_dir": req["out_dir"], "fps": req["fps"], "seconds": 0.0}
         if cmd == "find_types":
             return [{"name": "Screencap.ScreenshotManager", "assembly": "Mock"}]
         if cmd == "introspect_path":

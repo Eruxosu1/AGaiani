@@ -21,11 +21,12 @@ namespace AniBridge
     public class AniBridgePlugin : BaseUnityPlugin
     {
         public const string Guid = "agaiani.anibridge";
-        public const string Version = "0.4.0";
+        public const string Version = "0.5.0";
         public const int Protocol = 1;
 
         ConfigEntry<int> _port;
         ConfigEntry<bool> _direct;
+        bool _seqBusy;
         TcpListener _listener;
         volatile bool _stop;
         readonly ConcurrentQueue<Job> _jobs = new ConcurrentQueue<Job>();
@@ -35,6 +36,7 @@ namespace AniBridge
             public string Line;
             public string Response;   // null после Dispatch = ответ придёт позже (корутина)
             public ManualResetEventSlim Done = new ManualResetEventSlim(false);
+            public int TimeoutMs = 60000;
         }
 
         void Awake()
@@ -99,7 +101,7 @@ namespace AniBridge
                         if (line.Trim().Length == 0) continue;
                         var job = new Job { Line = line };
                         _jobs.Enqueue(job);
-                        w.WriteLine(job.Done.Wait(60000) ? job.Response : Err(null, "таймаут: Studio не ответила за 60 с"));
+                        w.WriteLine(job.Done.Wait(job.TimeoutMs) ? job.Response : Err(null, "таймаут: Studio не ответила вовремя"));
                     }
                 }
             }
@@ -205,6 +207,25 @@ namespace AniBridge
                         string flt = req.ContainsKey("filter") ? Convert.ToString(req["filter"]) : null;
                         string target = S(req, "target");
                         return Ok(id, new Dictionary<string, object> { { "target", target }, { "members", Reflect.Introspect(target, flt, limit) } });
+                    }
+                    case "list_anims":
+                    {
+                        int ag = Has(req, "group") ? Convert.ToInt32(req["group"]) : -1;
+                        int ac = Has(req, "category") ? Convert.ToInt32(req["category"]) : -1;
+                        int al = Has(req, "limit") ? Convert.ToInt32(req["limit"]) : 5000;
+                        return Ok(id, Reflect.ListAnims(ag, ac, al));
+                    }
+                    case "render_sequence":
+                    {
+                        if (_seqBusy) throw new Exception("серия уже снимается");
+                        string seqDir = Path.GetFullPath(S(req, "out_dir"));
+                        int seqFps = Convert.ToInt32(req["fps"]);
+                        int seqCount = Convert.ToInt32(req["count"]);
+                        if (seqFps < 1 || seqCount < 1) throw new Exception("fps и count должны быть положительными");
+                        job.TimeoutMs = 3600000;
+                        _seqBusy = true;
+                        StartCoroutine(RenderSeqCo(job, id, req, seqDir, seqFps, seqCount));
+                        return null; // ответ отправит корутина
                     }
                     case "find_types":
                     {
@@ -326,7 +347,21 @@ namespace AniBridge
             return new Dictionary<string, object> { { "path", path }, { "bytes", new FileInfo(path).Length }, { "width", pw }, { "height", ph }, { "engine", engine } };
         }
 
-        IEnumerator RenderScreencapCo(Job j, object id, string path, int reqW, int reqH, int reqDown, string alphaName)
+        class CaptureResult
+        {
+            public string Error;
+            public byte[] Head;
+            public bool WriterDone;
+        }
+
+        IEnumerator RunWriter(IEnumerator inner, CaptureResult r)
+        {
+            yield return StartCoroutine(inner);
+            r.WriterDone = true;
+        }
+
+        // Один кадр через Screenshot Manager (как F11). Ожидание ограничено реальным временем: при timeScale=0 завис бы WaitForSeconds.
+        IEnumerator CaptureCore(CaptureResult r, string path, int reqW, int reqH, int reqDown, string alphaName)
         {
             yield return new WaitForEndOfFrame();
             string error = null;
@@ -358,27 +393,26 @@ namespace AniBridge
             catch (Exception e) { error = e.Message; }
             if (error != null)
             {
-                j.Response = Err(id, "Screencap: " + error);
-                j.Done.Set();
+                r.Error = error;
                 yield break;
             }
-            yield return StartCoroutine(writer);
+            StartCoroutine(RunWriter(writer, r));
             float t0 = Time.realtimeSinceStartup;
             long last = -1;
+            bool stable = false;
             while (Time.realtimeSinceStartup - t0 < 20f)
             {
-                if (File.Exists(path))
+                if (r.WriterDone && File.Exists(path))
                 {
                     long len = new FileInfo(path).Length;
-                    if (len > 0 && len == last) break;
+                    if (len > 0 && len == last) { stable = true; break; }
                     last = len;
                 }
                 yield return null;
             }
-            if (!File.Exists(path))
+            if (!stable)
             {
-                j.Response = Err(id, "файл не появился за 20 с: " + path);
-                j.Done.Set();
+                r.Error = (r.WriterDone ? "файл не появился за 20 с: " : "WriteTex не завершился за 20 с (при timeScale=0?): ") + path;
                 yield break;
             }
             byte[] head = new byte[24];
@@ -387,7 +421,101 @@ namespace AniBridge
                 using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) fs.Read(head, 0, 24);
             }
             catch { }
-            j.Response = Ok(id, PngInfo(path, head, "screencap"));
+            r.Head = head;
+        }
+
+        IEnumerator RenderScreencapCo(Job j, object id, string path, int reqW, int reqH, int reqDown, string alphaName)
+        {
+            var r = new CaptureResult();
+            yield return StartCoroutine(CaptureCore(r, path, reqW, reqH, reqDown, alphaName));
+            j.Response = r.Error != null ? Err(id, "Screencap: " + r.Error) : Ok(id, PngInfo(path, r.Head, "screencap"));
+            j.Done.Set();
+        }
+
+        // Команды плана кадра (тот же JSON, что и обычные команды). Съёмка внутри плана запрещена.
+        string ApplyOps(object opsObj)
+        {
+            var ops = opsObj as List<object>;
+            if (ops == null) return null;
+            foreach (object o in ops)
+            {
+                var d = o as Dictionary<string, object>;
+                if (d == null) return "команда плана должна быть объектом";
+                object c;
+                if (!d.TryGetValue("cmd", out c) || c == null) return "в команде плана нет cmd";
+                string cname = Convert.ToString(c);
+                if (cname.StartsWith("render_")) return "в плане нельзя вызывать " + cname;
+                string resp;
+                try { resp = Dispatch(new Job { Line = MiniJson.Serialize(d) }); }
+                catch (Exception e) { return cname + ": " + e.Message; }
+                if (resp == null) return cname + ": асинхронные команды в плане не поддерживаются";
+                var parsed = MiniJson.Parse(resp) as Dictionary<string, object>;
+                object okv;
+                if (parsed != null && parsed.TryGetValue("ok", out okv) && okv is bool && !(bool)okv)
+                    return cname + ": " + Convert.ToString(parsed["error"]);
+            }
+            return null;
+        }
+
+        // Серия кадров с фиксированным шагом: Time.captureFramerate = fps; на один шаг timeScale=1 (ровно 1/fps игрового времени),
+        // на время съёмки и записи timeScale=0 (анимация и волосы стоят).
+        IEnumerator RenderSeqCo(Job j, object id, Dictionary<string, object> req, string outDir, int fps, int count)
+        {
+            var plan = req.ContainsKey("plan") ? req["plan"] as List<object> : null;
+            int startIdx = Has(req, "start_index") ? Convert.ToInt32(req["start_index"]) : 0;
+            int pre = Has(req, "preroll") ? Convert.ToInt32(req["preroll"]) : 0;
+            int pad = Has(req, "pad") ? Convert.ToInt32(req["pad"]) : 5;
+            int sw = Has(req, "width") ? Convert.ToInt32(req["width"]) : 0;
+            int sh = Has(req, "height") ? Convert.ToInt32(req["height"]) : 0;
+            int sd = Has(req, "downscale") ? Convert.ToInt32(req["downscale"]) : 0;
+            string sa = Has(req, "alpha_mode") ? S(req, "alpha_mode") : null;
+            if (sa == null && Has(req, "alpha") && !Convert.ToBoolean(req["alpha"])) sa = "none";
+            string error = null;
+            try { Directory.CreateDirectory(outDir); }
+            catch (Exception e) { error = e.Message; }
+            if (error != null)
+            {
+                _seqBusy = false;
+                j.Response = Err(id, "out_dir: " + error);
+                j.Done.Set();
+                yield break;
+            }
+            float savedScale = Time.timeScale;
+            int savedCap = Time.captureFramerate;
+            int done = 0;
+            float t0 = Time.realtimeSinceStartup;
+            Time.captureFramerate = fps;
+            try
+            {
+                for (int i = 0; i < pre + count; i++)
+                {
+                    int idx = i - pre;
+                    if (idx >= 0 && plan != null && idx < plan.Count)
+                    {
+                        error = ApplyOps(plan[idx]);
+                        if (error != null) { error = "план кадра " + idx + ": " + error; break; }
+                    }
+                    Time.timeScale = 1f;
+                    yield return null;      // ровно один кадр игры = 1/fps секунды
+                    Time.timeScale = 0f;
+                    if (idx < 0) continue;
+                    var r = new CaptureResult();
+                    string file = Path.Combine(outDir, (startIdx + idx).ToString().PadLeft(pad, '0') + ".png");
+                    yield return StartCoroutine(CaptureCore(r, file, sw, sh, sd, sa));
+                    if (r.Error != null) { error = "кадр " + (startIdx + idx) + ": " + r.Error; break; }
+                    done++;
+                    if (done % 30 == 0) Logger.LogInfo("AniBridge: снято " + done + " из " + count);
+                }
+            }
+            finally
+            {
+                Time.timeScale = savedScale;
+                Time.captureFramerate = savedCap;
+                _seqBusy = false;
+            }
+            if (error != null) j.Response = Err(id, error);
+            else j.Response = Ok(id, new Dictionary<string, object> {
+                { "count", done }, { "out_dir", outDir }, { "fps", fps }, { "seconds", Math.Round(Time.realtimeSinceStartup - t0, 1) } });
             j.Done.Set();
         }
 

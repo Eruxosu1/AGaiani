@@ -54,7 +54,7 @@ class AniClient:
         with open(self.log_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
-    def call(self, cmd, **args):
+    def call(self, cmd, _timeout=None, **args):
         if self._file is None:
             raise BridgeError("нет соединения: вызовите connect() или используйте with")
         if self.validate:
@@ -65,13 +65,22 @@ class AniClient:
         req = {"id": self._id, "cmd": cmd}
         req.update(args)
         t0 = time.time()
-        self._file.write((json.dumps(req, ensure_ascii=False) + "\n").encode("utf-8"))
-        self._file.flush()
-        line = self._file.readline()
+        if _timeout is not None:
+            self._sock.settimeout(_timeout)
+        try:
+            self._file.write((json.dumps(req, ensure_ascii=False) + "\n").encode("utf-8"))
+            self._file.flush()
+            line = self._file.readline()
+        finally:
+            if _timeout is not None:
+                self._sock.settimeout(self.timeout)
         if not line:
             raise BridgeError("соединение закрыто плагином")
         resp = json.loads(line.decode("utf-8"))
-        self._log({"t": t0, "dt": round(time.time() - t0, 4), "req": req, "resp": resp})
+        logged = dict(req)
+        if isinstance(logged.get("plan"), list):       # план может быть большим: в журнал только размер
+            logged["plan"] = f"<{len(logged['plan'])} кадров>"
+        self._log({"t": t0, "dt": round(time.time() - t0, 4), "req": logged, "resp": resp})
         if resp.get("id") != self._id:
             raise BridgeError(f"id ответа {resp.get('id')} не совпал с запросом {self._id}")
         if not resp.get("ok"):
@@ -116,6 +125,21 @@ class AniClient:
             if v is not None:
                 a[k] = v
         return self.call("set_expression", **a)
+
+    def list_anims(self, group=None, category=None, limit=None):
+        a = {}
+        for k, v in (("group", group), ("category", category), ("limit", limit)):
+            if v is not None:
+                a[k] = v
+        return self.call("list_anims", _timeout=60, **a)
+
+    def render_sequence(self, out_dir, fps, count, plan=None, timeout=None, **kw):
+        """Серия кадров с фиксированным шагом времени. kw: start_index, preroll, pad, width, height, downscale, alpha, alpha_mode."""
+        a = {"out_dir": out_dir, "fps": int(fps), "count": int(count)}
+        if plan is not None:
+            a["plan"] = plan
+        a.update({k: v for k, v in kw.items() if v is not None})
+        return self.call("render_sequence", _timeout=timeout or (count * 4 + 120), **a)
 
     def get_state(self, char):
         return self.call("get_state", char=char)

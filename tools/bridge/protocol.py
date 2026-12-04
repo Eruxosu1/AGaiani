@@ -33,6 +33,23 @@ COMMANDS = {
             "limit": _a("int", False, "максимум записей (по умолчанию 200)", min=1, max=2000),
         },
     },
+    "list_anims": {
+        "status": "core",
+        "doc": "Каталог анимаций Studio: группа, категория, номер, имя (то, что принимает set_anim).",
+        "args": {"group": _a("int", False, min=0), "category": _a("int", False, min=0),
+                 "limit": _a("int", False, min=1, max=50000)},
+    },
+    "render_sequence": {
+        "status": "core",
+        "doc": ("Серия PNG с фиксированным шагом игрового времени 1/fps (Time.captureFramerate): перед кадром i выполняются "
+                "команды plan[i], потом один шаг времени, потом съёмка. Кадры out_dir/NNNNN.png."),
+        "args": {"out_dir": _a("str", True), "fps": _a("int", True, min=1, max=120), "count": _a("int", True, min=1, max=3600),
+                 "plan": _a("list", False, "список по кадрам: каждый элемент список команд {cmd, ...}"),
+                 "start_index": _a("int", False, min=0), "preroll": _a("int", False, "шагов времени до первого кадра", min=0, max=600),
+                 "pad": _a("int", False, min=1, max=8),
+                 "width": _a("int", False, min=16, max=8192), "height": _a("int", False, min=16, max=8192),
+                 "downscale": _a("int", False, min=1, max=4), "alpha": _a("bool", False), "alpha_mode": _a("str", False)},
+    },
     "find_types": {
         "status": "core",
         "doc": "Найти типы во всех загруженных сборках по части имени (например ScreenshotManager).",
@@ -150,6 +167,21 @@ def validate(cmd, args):
     for name in args:
         if name not in specs:
             errs.append(f"{cmd}: лишний аргумент {name}")
+    if cmd == "render_sequence" and isinstance(args.get("plan"), list):
+        plan, count = args["plan"], args.get("count")
+        if isinstance(count, int) and len(plan) > count:
+            errs.append(f"render_sequence.plan: {len(plan)} кадров, а count={count}")
+        for i, ops in enumerate(plan):
+            if not isinstance(ops, list):
+                errs.append(f"render_sequence.plan[{i}]: ожидался список команд")
+                continue
+            for op in ops:
+                if not isinstance(op, dict) or "cmd" not in op:
+                    errs.append(f"render_sequence.plan[{i}]: команда должна быть объектом с cmd")
+                elif str(op["cmd"]).startswith("render_"):
+                    errs.append(f"render_sequence.plan[{i}]: нельзя вызывать {op['cmd']}")
+                else:
+                    errs += [f"plan[{i}]: {e}" for e in validate(op["cmd"], {k: v for k, v in op.items() if k != "cmd"})]
     return errs
 
 

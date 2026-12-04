@@ -141,3 +141,34 @@ def test_render_frame_new_args(server, tmp_path):
         with pytest.raises(BridgeError):
             c.render_frame(str(p), downscale=9)
     assert p.exists()
+
+
+def test_render_sequence_validation():
+    ok = {"out_dir": "x", "fps": 30, "count": 2, "plan": [[{"cmd": "set_mouth_open", "char": 0, "value": 0.5}], []]}
+    assert protocol.validate("render_sequence", ok) == []
+    bad_cases = [
+        {**ok, "plan": [[], [], []]},                                              # длиннее count
+        {**ok, "plan": [[{"cmd": "render_frame", "path": "a"}], []]},              # съёмка внутри плана
+        {**ok, "plan": [[{"cmd": "set_mouth_open", "char": 0, "value": 7}], []]},  # неверное значение
+        {**ok, "plan": [["не объект"], []]},
+        {**ok, "fps": 0},
+    ]
+    for bad in bad_cases:
+        assert protocol.validate("render_sequence", bad), bad
+
+
+def test_render_sequence_on_mock(server, tmp_path):
+    plan = [[{"cmd": "set_mouth_open", "char": 0, "value": v}] for v in (0.0, 0.5, 1.0)]
+    with AniClient(port=server.port, log_path=str(tmp_path / "log.jsonl")) as c:
+        r = c.render_sequence(str(tmp_path / "seq"), 30, 3, plan=plan, width=16, height=16, pad=3)
+        assert r["count"] == 3
+        assert server.state.chars[0]["mouth_open"] == 1.0
+    assert sorted(p.name for p in (tmp_path / "seq").glob("*.png")) == ["000.png", "001.png", "002.png"]
+    assert "<3 кадров>" in (tmp_path / "log.jsonl").read_text(encoding="utf-8")
+
+
+def test_catalog_anims_on_mock(server, tmp_path):
+    from tools.bridge import catalog_anims
+    with AniClient(port=server.port) as c:
+        text, items = catalog_anims.run(c, str(tmp_path / "an"))
+    assert len(items) == 3 and "待機" in text and (tmp_path / "an" / "anims.json").exists()

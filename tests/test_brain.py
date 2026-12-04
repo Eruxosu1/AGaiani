@@ -152,3 +152,40 @@ def test_look_uses_table_or_warns():
     assert f[0][0] == {"cmd": "set_look", "eyes": 1, "neck": 2} and not w
     f, w = executor.build_timeline(script, 10, [0.0], EMO, look=executor.load_look())
     assert any("не откалиброван" in x for x in w)
+
+
+def test_shoot_dry_run_and_full_run_on_mock(tmp_path):
+    from tools.brain import shoot
+    srv, _ = start_in_thread(0)
+    try:
+        a = shoot.build_parser().parse_args(["--name", "t1", "--seconds", "0.4", "--fps", "10", "--width", "32", "--height", "32",
+                                             "--frames-dir", str(tmp_path / "fr"), "--no-build"])
+        with AniClient(port=srv.port) as c:
+            res = shoot.run(c, a)
+            assert res["count"] == 4 and res["frames_written"] == 4
+        assert len(list((tmp_path / "fr" / "t1").glob("*.png"))) == 4
+        a.dry_run = True
+        a.name = "t2"
+        with AniClient(port=srv.port) as c:
+            assert shoot.run(c, a)["count"] == 4
+        assert not (tmp_path / "fr" / "t2").exists()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_shoot_uses_wav_length_and_mouth(tmp_path):
+    from tools.brain import shoot
+    wav = tmp_path / "v.wav"
+    make_wav(wav, [(0.2, 0.0), (0.3, 0.8)])
+    srv, _ = start_in_thread(0)
+    try:
+        a = shoot.build_parser().parse_args(["--name", "talk", "--wav", str(wav), "--fps", "10", "--width", "16", "--height", "16",
+                                             "--frames-dir", str(tmp_path / "fr"), "--no-build"])
+        with AniClient(port=srv.port) as c:
+            res = shoot.run(c, a)
+        assert res["count"] == 5
+        assert srv.state.chars[0]["mouth_open"] > 0.3     # последний кадр: голос звучит
+    finally:
+        srv.shutdown()
+        srv.server_close()

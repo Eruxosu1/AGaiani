@@ -139,6 +139,39 @@ namespace AniBridge
         }
 
         /// path: "char:<ключ>" (OCIChar) или "chactrl:<ключ>" (ChaControl = OCIChar.charInfo), далее .члены.
+        /// Каталог анимаций Studio: Studio.Info.Instance.dicAnimeLoadInfo (группа -> категория -> номер -> AnimeLoadInfo).
+        public static List<object> ListAnims(int onlyGroup, int onlyCategory, int limit)
+        {
+            var res = new List<object>();
+            Type infoType = FindType("Studio.Info");
+            if (infoType == null) throw new Exception("тип Studio.Info не найден");
+            object inst = GetMember(null, infoType, "Instance");
+            var groups = GetMember(inst, null, "dicAnimeLoadInfo") as IDictionary;
+            if (groups == null) throw new Exception("dicAnimeLoadInfo не словарь");
+            foreach (DictionaryEntry g in groups)
+            {
+                int gk = Convert.ToInt32(g.Key);
+                if (onlyGroup >= 0 && gk != onlyGroup) continue;
+                var cats = g.Value as IDictionary;
+                if (cats == null) continue;
+                foreach (DictionaryEntry c in cats)
+                {
+                    int ck = Convert.ToInt32(c.Key);
+                    if (onlyCategory >= 0 && ck != onlyCategory) continue;
+                    var items = c.Value as IDictionary;
+                    if (items == null) continue;
+                    foreach (DictionaryEntry n in items)
+                    {
+                        string nm = null;
+                        try { nm = Convert.ToString(GetMember(n.Value, null, "name")); } catch { }
+                        res.Add(new Dictionary<string, object> { { "group", gk }, { "category", ck }, { "no", Convert.ToInt32(n.Key) }, { "name", nm } });
+                        if (res.Count >= limit) return res;
+                    }
+                }
+            }
+            return res;
+        }
+
         public static List<object> FindTypes(string filter, int limit)
         {
             var res = new List<object>();
