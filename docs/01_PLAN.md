@@ -7,8 +7,7 @@
 
 ## Следующие шаги (начните отсюда)
 1. Закрыть Studio, собрать плагин (0.5): `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-plugin.ps1 -Deploy`; запустить Studio через Mod Organizer, загрузить Main.
-2. `python -m tools.bridge.catalog_anims`: каталог анимаций Studio (`renders/anims/anims.md`), по нему выбираем нейтральные позы для idle, wave, talk.
-3. `python -m tools.brain.shoot --name idle --seconds 3 --loop`: первый клип сам (кадры, сборка, шов цикла). Прислать вывод.
+2. `python -m tools.brain.shoot --name idle --seconds 3 --loop`: первый клип сам (анимация из белого списка, кадры, сборка, шов цикла). Прислать вывод.
 4. Дальше всё делает программа: калибровка эмоций и взгляда (D4), образ Ани (D5), шорт из события (D6).
 
 ## Этап A: визуал и библиотека клипов (без кода)
@@ -46,7 +45,7 @@
 - [x] D1: плагин собран, `ping` и `list_chars` отвечают из Studio (Unity 2018.4.11)
 - [x] D2: `probe_api.py` на живой Studio, отчёт получен; команды лица, рта, взгляда, моргания, анимации, камеры и кадра написаны в плагине 0.2 (проверка: `tools/bridge/selftest.py`)
 - [x] D3a: `render_frame` через Screenshot Manager, прозрачность (composite) подтверждена на живой Studio
-- [ ] D3b: `render_sequence` (фиксированный шаг) и первый клип `idle` без ручной работы: `python -m tools.brain.shoot --name idle --seconds 3 --loop` (написано, не запускалось)
+- [ ] D3b: `render_sequence` запускался на живой Studio (кадры идут, ответ был потерян из-за ошибки таймаута, исправлено в 0.5.1); первый клип `idle` без ручной работы: `python -m tools.brain.shoot --name idle --seconds 3 --loop` (ждёт повторного запуска)
 - [ ] D4: Critic (VLM) и калибровка эмоций, краёв волос, шва цикла; автосъёмка библиотеки клипов
 - [ ] D5: образ Ани параметрами (рабочий вариант B), аудит `audit_card.py`
 - [ ] D6: шорт из одного текстового события (Director -> Executor -> съёмка -> `compose_short.py`)

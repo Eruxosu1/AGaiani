@@ -189,3 +189,47 @@ def test_shoot_uses_wav_length_and_mouth(tmp_path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_anim_whitelist_and_gesture_mapping():
+    anims = executor.load_anims()
+    assert executor.anim_allowed(anims, 0, 0, 8)            # バイバイ
+    assert not executor.anim_allowed(anims, 1, 100, 4)      # группа 1 запрещена
+    assert not executor.anim_allowed(anims, 0, 5, 11)       # 脱ぐ в категории 5 не разрешена
+    for name, clip in anims["clips"].items():
+        assert executor.anim_allowed(anims, *clip), name
+    script = {"say": "", "actions": [{"t": 0.0, "do": "gesture", "name": "wave"}]}
+    f, w = executor.build_timeline(script, 10, [0.0], EMO, anims=anims)
+    assert {"cmd": "set_anim", "group": 0, "category": 0, "no": 8} in f[0] and not w
+    f, w = executor.build_timeline(script, 10, [0.0], EMO, anims={"clips": {"wave": [1, 100, 4]}, "allowed_ranges": []})
+    assert not any(c["cmd"] == "set_anim" for c in f[0]) and any("белом списке" in x for x in w)
+
+
+def test_shoot_refuses_non_whitelisted_anim(tmp_path):
+    from tools.brain import shoot
+    srv, _ = start_in_thread(0)
+    try:
+        a = shoot.build_parser().parse_args(["--name", "x", "--anim", "1", "100", "4", "--seconds", "0.2", "--fps", "10",
+                                             "--frames-dir", str(tmp_path), "--no-build"])
+        with AniClient(port=srv.port) as c:
+            with pytest.raises(SystemExit, match="белого списка"):
+                shoot.run(c, a)
+        assert srv.state.chars[0]["anim"] is None
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_shoot_picks_clip_animation_by_name(tmp_path):
+    from tools.brain import shoot
+    srv, _ = start_in_thread(0)
+    try:
+        a = shoot.build_parser().parse_args(["--name", "wave", "--seconds", "0.2", "--fps", "10", "--width", "16", "--height", "16",
+                                             "--frames-dir", str(tmp_path), "--no-build", "--preroll", "0"])
+        with AniClient(port=srv.port) as c:
+            res = shoot.run(c, a)
+        assert res["anim"] == (0, 0, 8) and srv.state.chars[0]["anim"] == [0, 0, 8]
+        assert res["anim_length_s"] == 2.0
+    finally:
+        srv.shutdown()
+        srv.server_close()

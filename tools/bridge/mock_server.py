@@ -19,6 +19,7 @@ class _State:
         self.camera = {"target": [0, 1, 0], "angle": [0, 0, 0], "distance": 3.0, "fov": 23.0}
         self.members = {}
         self.frames = 0
+        self.seq = {"running": False, "done": 0, "total": 0, "error": None, "out_dir": None, "seconds": 0.0}
         self.history = []
         self.lock = threading.RLock()
 
@@ -60,7 +61,15 @@ def handle(st, req):
                     handle(st, {k: v for k, v in op.items()})
                 Image.new("RGBA", (w, h), (i * 7 % 256, 0, 0, 255 if i % 2 else 0)).save(os.path.join(req["out_dir"], f"{start + i:0{pad}d}.png"))
                 st.frames += 1
-            return {"count": n, "out_dir": req["out_dir"], "fps": req["fps"], "seconds": 0.0}
+            st.seq = {"running": False, "done": n, "total": n, "error": None, "out_dir": req["out_dir"], "seconds": 0.0}
+            return {"started": True, "count": n}
+        if cmd == "sequence_status":
+            return st.seq
+        if cmd == "sequence_cancel":
+            return True
+        if cmd == "anim_info":
+            _char(st, req)
+            return {"state": {"length": 2.0, "normalizedTime": 0.25, "loop": True}, "in_transition": False, "speed": 1.0}
         if cmd == "find_types":
             return [{"name": "Screencap.ScreenshotManager", "assembly": "Mock"}]
         if cmd == "introspect_path":

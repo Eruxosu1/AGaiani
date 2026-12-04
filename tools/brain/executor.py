@@ -18,6 +18,21 @@ def load_emotions(path=EMOTIONS_PATH):
 
 
 LOOK_PATH = os.path.join(ROOT, "character", "look.json")
+ANIMS_PATH = os.path.join(ROOT, "character", "anims.json")
+
+
+def load_anims(path=ANIMS_PATH):
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def anim_allowed(anims, group, category, no):
+    """Только анимации из белого списка (SFW): диапазоны allowed_ranges."""
+    return any(g == group and c == category and lo <= no <= hi for g, c, lo, hi in anims.get("allowed_ranges", []))
+
+
+def gesture_names(anims):
+    return [k for k in anims.get("clips", {}) if k != "idle"]
 
 
 def load_look(path=LOOK_PATH):
@@ -26,7 +41,7 @@ def load_look(path=LOOK_PATH):
     return {k: v for k, v in d.items() if not k.startswith("_")}
 
 
-def build_timeline(script, fps, mouth, emotions, total_s=None, look=None):
+def build_timeline(script, fps, mouth, emotions, total_s=None, look=None, anims=None):
     """Возвращает (frames, warnings): frames[i] = список команд {cmd, ...args без char} для кадра i."""
     warnings = []
     n = len(mouth)
@@ -48,7 +63,11 @@ def build_timeline(script, fps, mouth, emotions, total_s=None, look=None):
                 continue
             frames[i].append({"cmd": "set_expression", **args})
         elif a["do"] == "gesture":
-            warnings.append(f"жест {a['name']}: каталог анимаций ещё не сопоставлен, пропущен")
+            clip = (anims or {}).get("clips", {}).get(a["name"])
+            if not clip or not anim_allowed(anims, *clip):
+                warnings.append(f"жест {a['name']}: нет в белом списке анимаций (character/anims.json), пропущен")
+                continue
+            frames[i].append({"cmd": "set_anim", "group": clip[0], "category": clip[1], "no": clip[2]})
         elif a["do"] == "look":
             lk = (look or {}).get(a["mode"], {})
             args = {k: lk[k] for k in ("eyes", "neck") if lk.get(k) is not None}

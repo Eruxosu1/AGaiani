@@ -343,6 +343,19 @@ namespace AniBridge
             if (o == null || o is bool || o is string || o is int || o is long || o is double || o is float || o is short || o is byte) return o;
             if (o.GetType().IsEnum) return o.ToString();
             if (o is Vector3) { var v3 = (Vector3)o; return new List<object> { (double)v3.x, (double)v3.y, (double)v3.z }; }
+            var ot = o.GetType();
+            if (depth < 2 && ot.IsValueType && !ot.IsPrimitive && ot.Namespace != null && ot.Namespace.StartsWith("UnityEngine"))
+            {
+                var fields = new Dictionary<string, object>();
+                foreach (var pi in ot.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+                {
+                    if (!pi.CanRead || pi.GetIndexParameters().Length != 0) continue;
+                    var pt = pi.PropertyType;
+                    if (!(pt.IsPrimitive || pt == typeof(string) || pt.IsEnum)) continue;
+                    try { fields[pi.Name] = ToJsonable(pi.GetValue(o, null), depth + 1); } catch { }
+                }
+                if (fields.Count > 0) return fields;
+            }
             if (depth < 2 && !(o is IDictionary))
             {
                 var en = o as IEnumerable;

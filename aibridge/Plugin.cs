@@ -21,12 +21,12 @@ namespace AniBridge
     public class AniBridgePlugin : BaseUnityPlugin
     {
         public const string Guid = "agaiani.anibridge";
-        public const string Version = "0.5.0";
+        public const string Version = "0.5.1";
         public const int Protocol = 1;
 
         ConfigEntry<int> _port;
         ConfigEntry<bool> _direct;
-        bool _seqBusy;
+        SeqState _seq = new SeqState();
         TcpListener _listener;
         volatile bool _stop;
         readonly ConcurrentQueue<Job> _jobs = new ConcurrentQueue<Job>();
@@ -101,7 +101,14 @@ namespace AniBridge
                         if (line.Trim().Length == 0) continue;
                         var job = new Job { Line = line };
                         _jobs.Enqueue(job);
-                        w.WriteLine(job.Done.Wait(job.TimeoutMs) ? job.Response : Err(null, "таймаут: Studio не ответила вовремя"));
+                        var waited = System.Diagnostics.Stopwatch.StartNew();
+                        bool answered = false;
+                        while (!_stop)
+                        {
+                            if (job.Done.Wait(500)) { answered = true; break; }
+                            if (waited.ElapsedMilliseconds > job.TimeoutMs) break;
+                        }
+                        w.WriteLine(answered ? job.Response : Err(null, "таймаут: Studio не ответила вовремя"));
                     }
                 }
             }
@@ -217,15 +224,33 @@ namespace AniBridge
                     }
                     case "render_sequence":
                     {
-                        if (_seqBusy) throw new Exception("серия уже снимается");
+                        if (_seq.Running) throw new Exception("серия уже снимается");
                         string seqDir = Path.GetFullPath(S(req, "out_dir"));
                         int seqFps = Convert.ToInt32(req["fps"]);
                         int seqCount = Convert.ToInt32(req["count"]);
                         if (seqFps < 1 || seqCount < 1) throw new Exception("fps и count должны быть положительными");
-                        job.TimeoutMs = 3600000;
-                        _seqBusy = true;
-                        StartCoroutine(RenderSeqCo(job, id, req, seqDir, seqFps, seqCount));
-                        return null; // ответ отправит корутина
+                        _seq = new SeqState { Running = true, Total = seqCount, OutDir = seqDir, T0 = Time.realtimeSinceStartup, T1 = Time.realtimeSinceStartup };
+                        StartCoroutine(RenderSeqCo(_seq, req, seqDir, seqFps, seqCount));
+                        return Ok(id, new Dictionary<string, object> { { "started", true }, { "count", seqCount } });
+                    }
+                    case "sequence_status":
+                        return Ok(id, SeqInfo(_seq));
+                    case "sequence_cancel":
+                        _seq.Cancel = true;
+                        return Ok(id, true);
+                    case "anim_info":
+                    {
+                        var animDict = new Dictionary<string, object>();
+                        object anim = null;
+                        try { anim = Reflect.Resolve(Oci(req), "charAnimeCtrl.animator"); }
+                        catch (Exception ex) { animDict["error"] = "animator: " + ex.Message; }
+                        if (anim != null)
+                        {
+                            Try(animDict, "state", () => Reflect.Invoke(anim, "GetCurrentAnimatorStateInfo", L(0)));
+                            Try(animDict, "in_transition", () => Reflect.Invoke(anim, "IsInTransition", L(0)));
+                            Try(animDict, "speed", () => Reflect.GetMember(anim, null, "speed"));
+                        }
+                        return Ok(id, animDict);
                     }
                     case "find_types":
                     {
@@ -457,9 +482,25 @@ namespace AniBridge
             return null;
         }
 
+        class SeqState
+        {
+            public bool Running, Cancel;
+            public int Done, Total;
+            public string Error, OutDir;
+            public float T0, T1;
+        }
+
+        static Dictionary<string, object> SeqInfo(SeqState q)
+        {
+            float end = q.Running ? Time.realtimeSinceStartup : q.T1;
+            return new Dictionary<string, object> {
+                { "running", q.Running }, { "done", q.Done }, { "total", q.Total }, { "error", q.Error },
+                { "out_dir", q.OutDir }, { "seconds", Math.Round(end - q.T0, 1) } };
+        }
+
         // Серия кадров с фиксированным шагом: Time.captureFramerate = fps; на один шаг timeScale=1 (ровно 1/fps игрового времени),
-        // на время съёмки и записи timeScale=0 (анимация и волосы стоят).
-        IEnumerator RenderSeqCo(Job j, object id, Dictionary<string, object> req, string outDir, int fps, int count)
+        // на время съёмки и записи timeScale=0 (анимация и волосы стоят). Прогресс: sequence_status, отмена: sequence_cancel.
+        IEnumerator RenderSeqCo(SeqState st, Dictionary<string, object> req, string outDir, int fps, int count)
         {
             var plan = req.ContainsKey("plan") ? req["plan"] as List<object> : null;
             int startIdx = Has(req, "start_index") ? Convert.ToInt32(req["start_index"]) : 0;
@@ -475,20 +516,18 @@ namespace AniBridge
             catch (Exception e) { error = e.Message; }
             if (error != null)
             {
-                _seqBusy = false;
-                j.Response = Err(id, "out_dir: " + error);
-                j.Done.Set();
+                st.Error = "out_dir: " + error;
+                st.Running = false;
                 yield break;
             }
             float savedScale = Time.timeScale;
             int savedCap = Time.captureFramerate;
-            int done = 0;
-            float t0 = Time.realtimeSinceStartup;
             Time.captureFramerate = fps;
             try
             {
                 for (int i = 0; i < pre + count; i++)
                 {
+                    if (st.Cancel) { error = "отменено"; break; }
                     int idx = i - pre;
                     if (idx >= 0 && plan != null && idx < plan.Count)
                     {
@@ -503,20 +542,18 @@ namespace AniBridge
                     string file = Path.Combine(outDir, (startIdx + idx).ToString().PadLeft(pad, '0') + ".png");
                     yield return StartCoroutine(CaptureCore(r, file, sw, sh, sd, sa));
                     if (r.Error != null) { error = "кадр " + (startIdx + idx) + ": " + r.Error; break; }
-                    done++;
-                    if (done % 30 == 0) Logger.LogInfo("AniBridge: снято " + done + " из " + count);
+                    st.Done++;
+                    if (st.Done % 30 == 0) Logger.LogInfo("AniBridge: снято " + st.Done + " из " + count);
                 }
             }
             finally
             {
                 Time.timeScale = savedScale;
                 Time.captureFramerate = savedCap;
-                _seqBusy = false;
+                st.Error = error;
+                st.T1 = Time.realtimeSinceStartup;
+                st.Running = false;
             }
-            if (error != null) j.Response = Err(id, error);
-            else j.Response = Ok(id, new Dictionary<string, object> {
-                { "count", done }, { "out_dir", outDir }, { "fps", fps }, { "seconds", Math.Round(Time.realtimeSinceStartup - t0, 1) } });
-            j.Done.Set();
         }
 
         void NeedDirect()

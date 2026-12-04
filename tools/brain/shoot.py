@@ -12,6 +12,7 @@ import glob
 import os
 import subprocess
 import sys
+import time
 
 from tools.bridge import protocol
 from tools.bridge.client import AniClient
@@ -31,6 +32,10 @@ def clear_pngs(folder):
         os.remove(p)
 
 
+def progress(st):
+    print(f"  снято {st.get('done')} из {st.get('total')} ({st.get('seconds')} с)", flush=True)
+
+
 def run(client, a):
     """Возвращает словарь с итогами: кадры, предупреждения, путь, код сборки клипа."""
     chars = client.list_chars()
@@ -47,19 +52,37 @@ def run(client, a):
     emotions = executor.load_emotions()
     if a.emotion not in emotions:
         raise SystemExit(f"неизвестная эмоция {a.emotion}; есть {sorted(emotions)}")
-    frames, warnings = executor.build_timeline(script, a.fps, mouth, emotions, total_s=count / a.fps, look=executor.load_look())
+    anims = executor.load_anims()
+    anim = tuple(a.anim) if a.anim else None
+    if not anim and a.anim_name:
+        if a.anim_name not in anims["clips"]:
+            raise SystemExit(f"нет анимации {a.anim_name} в character/anims.json; есть {sorted(anims['clips'])}")
+        anim = tuple(anims["clips"][a.anim_name])
+    if not anim and a.name in anims["clips"]:
+        anim = tuple(anims["clips"][a.name])          # клип idle, wave и т.д. берёт одноимённую анимацию
+    if anim and not executor.anim_allowed(anims, *anim):
+        raise SystemExit(f"анимация {anim} вне белого списка SFW (character/anims.json): отказ")
+    frames, warnings = executor.build_timeline(script, a.fps, mouth, emotions, total_s=count / a.fps,
+                                               look=executor.load_look(), anims=anims)
     plan = make_plan(char, frames)
 
     out_dir = os.path.join(ROOT if not os.path.isabs(a.frames_dir) else "", a.frames_dir, a.name)
-    result = {"char": char, "count": count, "out_dir": out_dir, "warnings": warnings, "built": None}
+    result = {"char": char, "count": count, "out_dir": out_dir, "warnings": warnings, "built": None, "anim": anim}
     if a.dry_run:
         return result
 
     clear_pngs(out_dir)
-    if a.anim:
-        client.set_anim(char, *a.anim)
-    client.render_sequence(out_dir, a.fps, count, plan=plan, preroll=a.preroll, width=a.width, height=a.height,
-                           downscale=a.downscale)
+    if anim:
+        client.set_anim(char, *anim)
+        time.sleep(0.7)                                # дать аниматору перейти на новую анимацию
+        try:
+            info = client.anim_info(char)
+            result["anim_length_s"] = (info.get("state") or {}).get("length")
+        except Exception:                              # длина нужна только для подсказки
+            result["anim_length_s"] = None
+    preroll = a.preroll if a.preroll is not None else (20 if anim else 0)
+    client.render_sequence(out_dir, a.fps, count, plan=plan, preroll=preroll, width=a.width, height=a.height,
+                           downscale=a.downscale, on_progress=progress)
     result["frames_written"] = len(glob.glob(os.path.join(out_dir, "*.png")))
     if not a.no_build:
         cmd = [sys.executable, os.path.join(ROOT, "tools", "clip", "build_clip.py"), out_dir, "--name", a.name,
@@ -78,10 +101,11 @@ def build_parser():
     ap.add_argument("--seconds", type=float, default=3.0)
     ap.add_argument("--fps", type=int, default=30)
     ap.add_argument("--emotion", default="neutral")
-    ap.add_argument("--anim", nargs=3, type=int, metavar=("GROUP", "CATEGORY", "NO"), help="анимация из catalog_anims")
+    ap.add_argument("--anim", nargs=3, type=int, metavar=("GROUP", "CATEGORY", "NO"), help="анимация из catalog_anims (только из белого списка)")
+    ap.add_argument("--anim-name", help="имя из character/anims.json (idle, wave, think ...); по умолчанию то же, что --name")
     ap.add_argument("--wav", help="голос: рот двигается по громкости, длина клипа по файлу")
     ap.add_argument("--loop", action="store_true", help="проверить шов цикла при сборке")
-    ap.add_argument("--preroll", type=int, default=0, help="шагов времени до первого кадра")
+    ap.add_argument("--preroll", type=int, default=None, help="шагов времени до первого кадра (по умолчанию 20 с анимацией, 0 без)")
     ap.add_argument("--width", type=int)
     ap.add_argument("--height", type=int)
     ap.add_argument("--downscale", type=int)
@@ -98,7 +122,9 @@ def main(argv=None):
     a = build_parser().parse_args(argv)
     with AniClient(a.host, a.port, timeout=60, log_path=os.path.join("renders", "sessions", f"shoot_{a.name}.jsonl")) as c:
         res = run(c, a)
-    print(f"Кадров: {res['count']}, папка: {res['out_dir']}")
+    print(f"Кадров: {res['count']}, папка: {res['out_dir']}, анимация: {res.get('anim')}")
+    if res.get("anim_length_s"):
+        print(f"Длина анимации в Studio: {res['anim_length_s']:.2f} с (для цикла снимайте ровно столько: --seconds {res['anim_length_s']:.2f})")
     for w in res["warnings"]:
         print("предупреждение:", w)
     if res.get("built") is not None:

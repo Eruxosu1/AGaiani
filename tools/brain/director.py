@@ -157,9 +157,10 @@ def main(argv=None, backend=None):
     ap = argparse.ArgumentParser(description="Сценарий Ани от LLM (Ollama)")
     ap.add_argument("event", help="событие или текст для реакции")
     ap.add_argument("--model", default="qwen2.5:7b")
-    ap.add_argument("--gestures", default="wave,point,think", help="через запятую")
+    ap.add_argument("--gestures", default=None, help="через запятую; по умолчанию из character/anims.json")
     a = ap.parse_args(argv)
-    d = Director(backend or ollama_backend(a.model), list(executor.load_emotions()), a.gestures.split(","))
+    gestures = a.gestures.split(",") if a.gestures else executor.gesture_names(executor.load_anims())
+    d = Director(backend or ollama_backend(a.model), list(executor.load_emotions()), gestures)
     print(json.dumps(d.plan(a.event), ensure_ascii=False, indent=2))
 
 

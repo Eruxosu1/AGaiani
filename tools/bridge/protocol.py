@@ -41,14 +41,24 @@ COMMANDS = {
     },
     "render_sequence": {
         "status": "core",
-        "doc": ("Серия PNG с фиксированным шагом игрового времени 1/fps (Time.captureFramerate): перед кадром i выполняются "
-                "команды plan[i], потом один шаг времени, потом съёмка. Кадры out_dir/NNNNN.png."),
+        "doc": ("Запустить серию PNG с фиксированным шагом игрового времени 1/fps (Time.captureFramerate): перед кадром i "
+                "выполняются команды plan[i], потом один шаг времени, потом съёмка. Кадры out_dir/NNNNN.png. Ответ сразу; прогресс: sequence_status."),
         "args": {"out_dir": _a("str", True), "fps": _a("int", True, min=1, max=120), "count": _a("int", True, min=1, max=3600),
                  "plan": _a("list", False, "список по кадрам: каждый элемент список команд {cmd, ...}"),
                  "start_index": _a("int", False, min=0), "preroll": _a("int", False, "шагов времени до первого кадра", min=0, max=600),
                  "pad": _a("int", False, min=1, max=8),
                  "width": _a("int", False, min=16, max=8192), "height": _a("int", False, min=16, max=8192),
                  "downscale": _a("int", False, min=1, max=4), "alpha": _a("bool", False), "alpha_mode": _a("str", False)},
+    },
+    "sequence_status": {
+        "status": "core", "doc": "Прогресс серии render_sequence: running, done, total, error, seconds.", "args": {},
+    },
+    "sequence_cancel": {
+        "status": "core", "doc": "Отменить идущую серию (время игры восстанавливается).", "args": {},
+    },
+    "anim_info": {
+        "status": "core", "doc": "Состояние аниматора персонажа: длина и фаза текущей анимации, идёт ли переход.",
+        "args": {"char": _a("int", True, min=0)},
     },
     "find_types": {
         "status": "core",

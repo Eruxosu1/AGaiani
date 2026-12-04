@@ -161,7 +161,7 @@ def test_render_sequence_on_mock(server, tmp_path):
     plan = [[{"cmd": "set_mouth_open", "char": 0, "value": v}] for v in (0.0, 0.5, 1.0)]
     with AniClient(port=server.port, log_path=str(tmp_path / "log.jsonl")) as c:
         r = c.render_sequence(str(tmp_path / "seq"), 30, 3, plan=plan, width=16, height=16, pad=3)
-        assert r["count"] == 3
+        assert r["done"] == 3 and not r["running"]
         assert server.state.chars[0]["mouth_open"] == 1.0
     assert sorted(p.name for p in (tmp_path / "seq").glob("*.png")) == ["000.png", "001.png", "002.png"]
     assert "<3 кадров>" in (tmp_path / "log.jsonl").read_text(encoding="utf-8")
@@ -172,3 +172,33 @@ def test_catalog_anims_on_mock(server, tmp_path):
     with AniClient(port=server.port) as c:
         text, items = catalog_anims.run(c, str(tmp_path / "an"))
     assert len(items) == 3 and "待機" in text and (tmp_path / "an" / "anims.json").exists()
+
+
+def test_error_without_id_is_reported_as_error(tmp_path):
+    """Плагин может ответить ошибкой без id (таймаут): клиент должен показать текст ошибки, а не «id не совпал»."""
+    import json
+    import socketserver
+    import threading
+
+    class H(socketserver.StreamRequestHandler):
+        def handle(self):
+            self.rfile.readline()
+            self.wfile.write((json.dumps({"id": None, "ok": False, "error": "таймаут: Studio не ответила вовремя"}) + "\n").encode())
+
+    srv = socketserver.TCPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        with AniClient(port=srv.server_address[1]) as c:
+            with pytest.raises(BridgeError, match="таймаут"):
+                c.ping()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_render_sequence_progress_callback(server, tmp_path):
+    seen = []
+    with AniClient(port=server.port) as c:
+        c.render_sequence(str(tmp_path / "s"), 30, 2, width=16, height=16, on_progress=seen.append, poll=0.01)
+        assert c.anim_info(0)["state"]["length"] == 2.0
+    assert seen and seen[-1]["done"] == 2

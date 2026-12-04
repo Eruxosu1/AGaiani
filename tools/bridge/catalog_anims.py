@@ -21,7 +21,9 @@ def build_report(items):
     groups = OrderedDict()
     for it in items:
         groups.setdefault((it["group"], it["category"]), []).append(it)
-    md = ["# Каталог анимаций Studio", "", f"Всего: {len(items)}", "", "## Группы и категории (первые 12 имён)"]
+    md = ["# Каталог анимаций Studio", "", f"Всего: {len(items)}",
+          "(В каталоге есть откровенные анимации, например группа 1. Программа запускает только белый список character/anims.json.)", "",
+          "## Группы и категории (первые 12 имён)"]
     for (g, c), lst in sorted(groups.items()):
         names = ", ".join(f"{i['no']}:{i['name']}" for i in lst[:12])
         md.append(f"- группа {g}, категория {c}: {len(lst)} шт.  {names}")

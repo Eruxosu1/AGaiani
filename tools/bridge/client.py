@@ -81,10 +81,10 @@ class AniClient:
         if isinstance(logged.get("plan"), list):       # план может быть большим: в журнал только размер
             logged["plan"] = f"<{len(logged['plan'])} кадров>"
         self._log({"t": t0, "dt": round(time.time() - t0, 4), "req": logged, "resp": resp})
+        if not resp.get("ok"):                      # текст ошибки важнее проверки id (плагин может ответить без id)
+            raise BridgeError(resp.get("error", "ошибка без текста"))
         if resp.get("id") != self._id:
             raise BridgeError(f"id ответа {resp.get('id')} не совпал с запросом {self._id}")
-        if not resp.get("ok"):
-            raise BridgeError(resp.get("error", "ошибка без текста"))
         return resp.get("result")
 
     # удобные обёртки
@@ -133,13 +133,41 @@ class AniClient:
                 a[k] = v
         return self.call("list_anims", _timeout=60, **a)
 
-    def render_sequence(self, out_dir, fps, count, plan=None, timeout=None, **kw):
-        """Серия кадров с фиксированным шагом времени. kw: start_index, preroll, pad, width, height, downscale, alpha, alpha_mode."""
+    def render_sequence(self, out_dir, fps, count, plan=None, wait=True, poll=2.0, on_progress=None, timeout=None, **kw):
+        """Серия кадров с фиксированным шагом времени. Плагин стартует сразу, прогресс опрашивается (sequence_status).
+        kw: start_index, preroll, pad, width, height, downscale, alpha, alpha_mode.
+        wait=False: вернуть ответ о старте. timeout: предел ожидания в секундах (по умолчанию 8 с на кадр), затем отмена."""
         a = {"out_dir": out_dir, "fps": int(fps), "count": int(count)}
         if plan is not None:
             a["plan"] = plan
         a.update({k: v for k, v in kw.items() if v is not None})
-        return self.call("render_sequence", _timeout=timeout or (count * 4 + 120), **a)
+        start = self.call("render_sequence", _timeout=60, **a)
+        if not wait:
+            return start
+        limit = timeout or (count + int(kw.get("preroll") or 0)) * 8 + 300
+        t0, last = time.time(), -1
+        while True:
+            st = self.call("sequence_status", _timeout=60)
+            if on_progress and st.get("done") != last:
+                on_progress(st)
+            last = st.get("done")
+            if not st.get("running"):
+                if st.get("error"):
+                    raise BridgeError(f"серия прервана: {st['error']}")
+                return st
+            if time.time() - t0 > limit:
+                self.call("sequence_cancel")
+                raise BridgeError(f"серия не завершилась за {limit} с, отправлена отмена")
+            time.sleep(poll)
+
+    def sequence_status(self):
+        return self.call("sequence_status")
+
+    def sequence_cancel(self):
+        return self.call("sequence_cancel")
+
+    def anim_info(self, char):
+        return self.call("anim_info", char=char)
 
     def get_state(self, char):
         return self.call("get_state", char=char)
