@@ -6,6 +6,7 @@
 """
 import argparse
 import json
+import math
 import wave
 
 import numpy as np
@@ -45,6 +46,27 @@ def mouth_curve(samples, sr, fps=30, gate=0.04, attack=0.6, release=0.25, gamma=
         prev = prev + (float(x) - prev) * k
         out.append(round(prev, 4))
     return out
+
+
+def synthetic_mouth(n, fps=30, seed=1):
+    """Правдоподобное «говорящее» открытие рта без голоса: слоги 0.12-0.22 с с разной амплитудой, паузы между фразами.
+    Кривая детерминирована по seed, начинается и заканчивается закрытым ртом (клип зацикливается без скачка)."""
+    import random
+    rng = random.Random(seed)
+    total = n / fps
+    out = [0.0] * n
+    t = 0.08
+    while True:
+        d = rng.uniform(0.12, 0.22)
+        if t + d > total - 0.15:
+            break
+        a = rng.uniform(0.4, 1.0)
+        for i in range(n):
+            x = i / fps
+            if t <= x < t + d:
+                out[i] = max(out[i], a * math.sin(math.pi * (x - t) / d))
+        t += d + (rng.uniform(0.3, 0.6) if rng.random() < 0.12 else rng.uniform(0.03, 0.12))
+    return [round(max(0.0, min(1.0, v)), 4) for v in out]
 
 
 def wav_to_mouth(path, fps=30, **kw):

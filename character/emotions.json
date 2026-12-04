@@ -1,10 +1,10 @@
 {
-  "_status": "uncalibrated: значения null, пока не определены по probe_api.py и проверке кадров (Critic)",
+  "_status": "neutral = 0/0/0 подтверждено чтением get_state (исходное состояние Main); остальные null до калибровки (D4)",
   "_format": "eyebrow/eyes/mouth: номера шаблонов лица в HS2; null = не задано",
   "neutral": {
-    "eyebrow": null,
-    "eyes": null,
-    "mouth": null
+    "eyebrow": 0,
+    "eyes": 0,
+    "mouth": 0
   },
   "happy": {
     "eyebrow": null,

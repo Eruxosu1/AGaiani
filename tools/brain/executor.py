@@ -31,6 +31,48 @@ def anim_allowed(anims, group, category, no):
     return any(g == group and c == category and lo <= no <= hi for g, c, lo, hi in anims.get("allowed_ranges", []))
 
 
+def resolve_clip(anims, name, personality=None):
+    """Имя клипа -> {"anim": (группа, категория, номер), "name": ожидаемая подстрока названия в игре, "loop": bool} или None.
+    Клипы с полем personal берутся из блока выбранного характера (по умолчанию anims['personality'])."""
+    c = anims.get("clips", {}).get(name)
+    if not c:
+        return None
+    if "anim" in c:
+        triple = tuple(c["anim"])
+    else:
+        p = personality or anims.get("personality")
+        base = anims.get("personalities", {}).get(p)
+        if base is None:
+            raise ValueError(f"неизвестный характер {p}; есть {sorted(anims.get('personalities', {}))}")
+        triple = (0, 0, base + c["personal"])
+    return {"anim": triple, "name": c.get("name"), "loop": bool(c.get("loop"))}
+
+
+def gesture_names(anims):
+    """Жесты для режиссёра: все клипы кроме ожидания и простых стоек."""
+    return [k for k in anims.get("clips", {}) if k != "idle" and not k.startswith("stand")]
+
+
+def load_emotions(path=EMOTIONS_PATH):
+    with open(path, encoding="utf-8") as f:
+        d = json.load(f)
+    return {k: v for k, v in d.items() if not k.startswith("_")}
+
+
+LOOK_PATH = os.path.join(ROOT, "character", "look.json")
+ANIMS_PATH = os.path.join(ROOT, "character", "anims.json")
+
+
+def load_anims(path=ANIMS_PATH):
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def anim_allowed(anims, group, category, no):
+    """Только анимации из белого списка (SFW): диапазоны allowed_ranges."""
+    return any(g == group and c == category and lo <= no <= hi for g, c, lo, hi in anims.get("allowed_ranges", []))
+
+
 def gesture_names(anims):
     return [k for k in anims.get("clips", {}) if k != "idle"]
 
@@ -63,11 +105,12 @@ def build_timeline(script, fps, mouth, emotions, total_s=None, look=None, anims=
                 continue
             frames[i].append({"cmd": "set_expression", **args})
         elif a["do"] == "gesture":
-            clip = (anims or {}).get("clips", {}).get(a["name"])
-            if not clip or not anim_allowed(anims, *clip):
+            clip = resolve_clip(anims, a["name"]) if anims else None
+            if not clip or not anim_allowed(anims, *clip["anim"]):
                 warnings.append(f"жест {a['name']}: нет в белом списке анимаций (character/anims.json), пропущен")
                 continue
-            frames[i].append({"cmd": "set_anim", "group": clip[0], "category": clip[1], "no": clip[2]})
+            g, c, n = clip["anim"]
+            frames[i].append({"cmd": "set_anim", "group": g, "category": c, "no": n})
         elif a["do"] == "look":
             lk = (look or {}).get(a["mode"], {})
             args = {k: lk[k] for k in ("eyes", "neck") if lk.get(k) is not None}

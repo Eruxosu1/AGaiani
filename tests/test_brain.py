@@ -97,10 +97,11 @@ def test_timeline_and_warnings():
     assert any("neutral" in w for w in warns) and any("wave" in w for w in warns)
 
 
-def test_emotions_file_loads_and_is_uncalibrated():
+def test_emotions_file_neutral_known_others_uncalibrated():
     emo = executor.load_emotions()
     assert {"neutral", "happy", "surprised"} <= set(emo)
-    assert all(v is None for e in emo.values() for v in e.values())
+    assert emo["neutral"] == {"eyebrow": 0, "eyes": 0, "mouth": 0}      # подтверждено get_state
+    assert all(v is None for k, e in emo.items() if k != "neutral" for v in e.values())
 
 
 def test_end_to_end_with_mock(tmp_path):
@@ -193,15 +194,26 @@ def test_shoot_uses_wav_length_and_mouth(tmp_path):
 
 def test_anim_whitelist_and_gesture_mapping():
     anims = executor.load_anims()
-    assert executor.anim_allowed(anims, 0, 0, 8)            # バイバイ
+    assert executor.anim_allowed(anims, 0, 0, 68)           # ポジティブ バイバイ
     assert not executor.anim_allowed(anims, 1, 100, 4)      # группа 1 запрещена
-    assert not executor.anim_allowed(anims, 0, 5, 11)       # 脱ぐ в категории 5 не разрешена
-    for name, clip in anims["clips"].items():
-        assert executor.anim_allowed(anims, *clip), name
+    assert not executor.anim_allowed(anims, 0, 5, 11)       # категория 5: разрешены только перечисленные номера
+    assert not executor.anim_allowed(anims, 0, 0, 72)       # блок シャン не включён
+    for name in anims["clips"]:
+        for p in anims["personalities"]:
+            c = executor.resolve_clip(anims, name, p)
+            assert executor.anim_allowed(anims, *c["anim"]), (name, p)
+    assert executor.resolve_clip(anims, "wave")["anim"] == (0, 0, 68)                  # характер по умолчанию: positive
+    assert executor.resolve_clip(anims, "wave", "neutral")["anim"] == (0, 0, 8)
+    assert executor.resolve_clip(anims, "greet")["anim"] == (0, 5, 6)
+    assert executor.resolve_clip(anims, "нет такого") is None
+    with pytest.raises(ValueError):
+        executor.resolve_clip(anims, "wave", "нет такого характера")
+    assert "idle" not in executor.gesture_names(anims) and "wave" in executor.gesture_names(anims)
     script = {"say": "", "actions": [{"t": 0.0, "do": "gesture", "name": "wave"}]}
     f, w = executor.build_timeline(script, 10, [0.0], EMO, anims=anims)
-    assert {"cmd": "set_anim", "group": 0, "category": 0, "no": 8} in f[0] and not w
-    f, w = executor.build_timeline(script, 10, [0.0], EMO, anims={"clips": {"wave": [1, 100, 4]}, "allowed_ranges": []})
+    assert {"cmd": "set_anim", "group": 0, "category": 0, "no": 68} in f[0] and not w
+    bad = {"personality": "positive", "personalities": {"positive": 61}, "clips": {"wave": {"anim": [1, 100, 4], "name": "x"}}, "allowed_ranges": []}
+    f, w = executor.build_timeline(script, 10, [0.0], EMO, anims=bad)
     assert not any(c["cmd"] == "set_anim" for c in f[0]) and any("белом списке" in x for x in w)
 
 
@@ -220,16 +232,111 @@ def test_shoot_refuses_non_whitelisted_anim(tmp_path):
         srv.server_close()
 
 
-def test_shoot_picks_clip_animation_by_name(tmp_path):
+def _shoot(argv, tmp_path, srv):
     from tools.brain import shoot
-    srv, _ = start_in_thread(0)
+    base = ["--frames-dir", str(tmp_path), "--no-build", "--settle", "0", "--width", "16", "--height", "16", "--fps", "10",
+            "--port", str(srv.port)]
+    a = shoot.build_parser().parse_args(argv + base)
+    with AniClient(port=srv.port) as c:
+        return shoot.run(c, a)
+
+
+@pytest.fixture()
+def srv():
+    s, _ = start_in_thread(0)
+    yield s
+    s.shutdown()
+    s.server_close()
+
+
+def test_shoot_picks_clip_animation_and_auto_length(tmp_path, srv):
+    res = _shoot(["--name", "wave", "--preroll", "0"], tmp_path, srv)
+    assert res["anim"] == (0, 0, 68) and res["anim_game_name"] == "ポジティブ：バイバイ"
+    assert res["anim_length_s"] == 2.0 and res["count"] == 20             # 2.0 с * 10 к/с: длина берётся из анимации
+    assert srv.state.chars[0]["anim"] == [0, 0, 68]
+
+
+def test_shoot_personality_changes_block(tmp_path, srv):
+    res = _shoot(["--name", "idle", "--personality", "neutral"], tmp_path, srv)
+    assert res["anim"] == (0, 0, 1) and "無感情" in res["anim_game_name"]
+
+
+def test_shoot_wrap_idle_returns_to_idle(tmp_path, srv):
+    res = _shoot(["--name", "wave", "--wrap-idle", "0.2"], tmp_path, srv)
+    assert res["count"] == 2 + 20 + 2                                     # ожидание, жест 2.0 с, ожидание
+    assert srv.state.chars[0]["anim"] == [0, 0, 61]                       # в конце снова ожидание
+    calls = [(r["group"], r["category"], r["no"]) for r in srv.state.history if r["cmd"] == "set_anim"]
+    assert calls == [(0, 0, 68), (0, 0, 61), (0, 0, 68), (0, 0, 61)]      # измерение, старт в ожидании, жест, возврат
+
+
+def test_shoot_refuses_name_mismatch(tmp_path, srv):
+    from tools.brain import shoot
+    anims = executor.load_anims()
+    bad = {**anims, "clips": {**anims["clips"], "wave": {"personal": 7, "name": "НЕТ_ТАКОГО_СЛОВА"}}}
+    orig = executor.load_anims
+    executor.load_anims = lambda *a, **k: bad
     try:
-        a = shoot.build_parser().parse_args(["--name", "wave", "--seconds", "0.2", "--fps", "10", "--width", "16", "--height", "16",
-                                             "--frames-dir", str(tmp_path), "--no-build", "--preroll", "0"])
-        with AniClient(port=srv.port) as c:
-            res = shoot.run(c, a)
-        assert res["anim"] == (0, 0, 8) and srv.state.chars[0]["anim"] == [0, 0, 8]
-        assert res["anim_length_s"] == 2.0
+        with pytest.raises(SystemExit, match="ожидалось"):
+            _shoot(["--name", "wave"], tmp_path, srv)
     finally:
-        srv.shutdown()
-        srv.server_close()
+        executor.load_anims = orig
+    assert srv.state.chars[0]["anim"] is None
+
+
+def test_shoot_refuses_forbidden_numbers(tmp_path, srv):
+    for triple in (["1", "100", "4"], ["0", "5", "11"]):
+        with pytest.raises(SystemExit, match="белого списка"):
+            _shoot(["--name", "x", "--anim"] + triple + ["--seconds", "0.2"], tmp_path, srv)
+    assert srv.state.chars[0]["anim"] is None
+
+
+def test_shoot_talk_mouth_and_loop_closed_ends(tmp_path, srv):
+    res = _shoot(["--name", "talk", "--anim-name", "idle", "--talk", "--seed", "3", "--seconds", "1.5"], tmp_path, srv)
+    assert res["count"] == 15
+    mouths = [r["value"] for r in srv.state.history if r["cmd"] == "set_mouth_open"]
+    assert len(mouths) == 15 and mouths[0] == 0.0 and mouths[-1] == 0.0 and max(mouths) > 0.3
+
+
+def test_synthetic_mouth_deterministic_and_closed():
+    a = lipsync.synthetic_mouth(140, 30, 1)
+    assert a == lipsync.synthetic_mouth(140, 30, 1) and a != lipsync.synthetic_mouth(140, 30, 2)
+    assert len(a) == 140 and a[0] == 0.0 and a[-1] == 0.0 and all(0.0 <= v <= 1.0 for v in a) and max(a) > 0.4
+
+
+def test_shoot_dry_run_does_not_touch_game(tmp_path, srv):
+    from tools.brain import shoot
+    a = shoot.build_parser().parse_args(["--name", "wave", "--dry-run", "--seconds", "1", "--fps", "10", "--frames-dir", str(tmp_path),
+                                         "--settle", "0"])
+    with AniClient(port=srv.port) as c:
+        res = shoot.run(c, a)
+    assert res["count"] == 10 and srv.state.chars[0]["anim"] is None and not (tmp_path / "wave").exists()
+
+
+def test_library_runs_all_clips_and_survives_failure(tmp_path, srv):
+    from tools.brain import library
+    entries = [{"name": "idle", "anim": "idle", "loop": True}, {"name": "bad", "anim": "wave", "wrap_idle": 0.1},
+               {"name": "oops", "anim": "нет_такого_клипа"}]
+    common = ["--frames-dir", str(tmp_path), "--no-build", "--settle", "0", "--width", "16", "--height", "16", "--fps", "10",
+              "--port", str(srv.port)]
+    lines = []
+    with AniClient(port=srv.port) as c:
+        rows = library.run(c, entries, common, log=lines.append)
+    names = [r[0] for r in rows]
+    assert names == ["idle", "bad", "oops"]
+    assert rows[0][3] == "OK" and rows[1][3] == "OK" and rows[2][3].startswith("отказ")
+    assert "| idle |" in library.table(rows)
+    with AniClient(port=srv.port) as c:
+        only = library.run(c, entries, common, only={"idle"}, log=lines.append)
+    assert [r[0] for r in only] == ["idle"]
+
+
+def test_library_json_is_consistent_with_whitelist():
+    from tools.brain import library
+    anims = executor.load_anims()
+    lib = library.load_library()
+    names = [c["name"] for c in lib["clips"]]
+    assert len(names) == len(set(names))
+    for c in lib["clips"]:
+        key = c.get("anim", c["name"])
+        assert executor.resolve_clip(anims, key, c.get("personality")) is not None, c
+        assert executor.anim_allowed(anims, *executor.resolve_clip(anims, key, c.get("personality"))["anim"]), c

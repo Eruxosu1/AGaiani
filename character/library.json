@@ -1,0 +1,69 @@
+{
+  "_status": "что снимает tools/brain/library.py; wrap_idle: секунды ожидания до и после жеста (клип начинается и кончается в позе ожидания)",
+  "clips": [
+    {
+      "name": "idle",
+      "anim": "idle",
+      "loop": true
+    },
+    {
+      "name": "talk_a",
+      "anim": "idle",
+      "loop": true,
+      "talk": true,
+      "seed": 1
+    },
+    {
+      "name": "talk_b",
+      "anim": "idle",
+      "personality": "confident",
+      "loop": true,
+      "talk": true,
+      "seed": 2
+    },
+    {
+      "name": "think",
+      "anim": "think",
+      "wrap_idle": 0.6
+    },
+    {
+      "name": "wave",
+      "anim": "wave",
+      "wrap_idle": 0.6
+    },
+    {
+      "name": "surprised",
+      "anim": "surprised",
+      "wrap_idle": 0.6
+    },
+    {
+      "name": "nod",
+      "anim": "nod",
+      "wrap_idle": 0.6
+    },
+    {
+      "name": "shake",
+      "anim": "shake",
+      "wrap_idle": 0.6
+    },
+    {
+      "name": "shy",
+      "anim": "shy",
+      "wrap_idle": 0.6
+    },
+    {
+      "name": "greet",
+      "anim": "greet",
+      "wrap_idle": 0.6
+    },
+    {
+      "name": "clap",
+      "anim": "clap",
+      "wrap_idle": 0.6
+    }
+  ],
+  "pending": {
+    "happy": "нужна калибровка эмоций (D4)",
+    "point": "подходящая анимация не найдена в каталоге"
+  }
+}

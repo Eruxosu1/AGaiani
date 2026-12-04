@@ -24,6 +24,20 @@ class _State:
         self.lock = threading.RLock()
 
 
+def _anim_catalog():
+    """Похоже на каталог игры: группа 0, категория 0: блоки по 12 для шести характеров; категории 1, 2, 5 частично."""
+    out = []
+    kinds = ["初期ポーズ", "待機", "肯定", "否定", "放置", "考える", "驚く00", "驚く01", "バイバイ", "無反応", "恥ずかしい", "登場"]
+    for k, p in enumerate(["無感情", "おおらか", "自信家", "わがまま", "ものぐさ", "ポジティブ"]):
+        for j, kind in enumerate(kinds):
+            out.append({"group": 0, "category": 0, "no": 12 * k + j, "name": kind if j == 0 else f"{p}：{kind}"})
+    out += [{"group": 0, "category": 1, "no": i, "name": f"立ち{i + 1}"} for i in range(14)]
+    out += [{"group": 0, "category": 2, "no": 16, "name": "拍手"}, {"group": 0, "category": 2, "no": 17, "name": "話しを聞く1"}]
+    out += [{"group": 0, "category": 5, "no": 0, "name": "周りを見る1"}, {"group": 0, "category": 5, "no": 6, "name": "片手上げて挨拶"},
+            {"group": 0, "category": 5, "no": 11, "name": "запрещённая (тест)"}, {"group": 1, "category": 100, "no": 4, "name": "запрещённая группа (тест)"}]
+    return out
+
+
 def _char(st, req):
     c = st.chars.get(req["char"])
     if c is None:
@@ -46,8 +60,7 @@ def handle(st, req):
                     "members": [{"kind": "method", "name": "Change" + req.get("filter", "X") + "Ptn", "sig": "void (int, bool)"},
                                 {"kind": "field", "name": "mouthPtn", "sig": "Int32"}]}
         if cmd == "list_anims":
-            items = [{"group": 0, "category": 0, "no": 0, "name": "立ち"}, {"group": 0, "category": 0, "no": 1, "name": "待機"},
-                     {"group": 0, "category": 1, "no": 0, "name": "手を振る"}]
+            items = _anim_catalog()
             return [i for i in items if req.get("group", i["group"]) == i["group"] and req.get("category", i["category"]) == i["category"]]
         if cmd == "render_sequence":
             import os

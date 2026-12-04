@@ -171,7 +171,7 @@ def test_catalog_anims_on_mock(server, tmp_path):
     from tools.bridge import catalog_anims
     with AniClient(port=server.port) as c:
         text, items = catalog_anims.run(c, str(tmp_path / "an"))
-    assert len(items) == 3 and "待機" in text and (tmp_path / "an" / "anims.json").exists()
+    assert len(items) > 50 and "待機" in text and (tmp_path / "an" / "anims.json").exists()
 
 
 def test_error_without_id_is_reported_as_error(tmp_path):

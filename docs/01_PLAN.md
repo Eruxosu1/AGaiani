@@ -6,8 +6,9 @@
 Человек не настраивает Studio и не снимает клипы: программа сама управляет параметрами Ани, сама снимает и оценивает кадры, управляет ей нейросеть. Старая ручная инструкция `docs/08_NEXT_STEPS.md` остаётся запасным путём.
 
 ## Следующие шаги (начните отсюда)
-1. Закрыть Studio, собрать плагин (0.5): `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-plugin.ps1 -Deploy`; запустить Studio через Mod Organizer, загрузить Main.
-2. `python -m tools.brain.shoot --name idle --seconds 3 --loop`: первый клип сам (анимация из белого списка, кадры, сборка, шов цикла). Прислать вывод.
+1. Закрыть Studio, накатить патч, собрать плагин: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-plugin.ps1 -Deploy`; запустить Studio через Mod Organizer, загрузить Main.
+2. `python -m tools.brain.shoot --name idle --loop`: клип ожидания с точной длиной анимации (шов цикла должен стать малым). Прислать вывод.
+3. `python -m tools.brain.library --skip-existing`: вся библиотека (около 15-20 минут), прислать итоговую таблицу.
 4. Дальше всё делает программа: калибровка эмоций и взгляда (D4), образ Ани (D5), шорт из события (D6).
 
 ## Этап A: визуал и библиотека клипов (без кода)
@@ -45,7 +46,8 @@
 - [x] D1: плагин собран, `ping` и `list_chars` отвечают из Studio (Unity 2018.4.11)
 - [x] D2: `probe_api.py` на живой Studio, отчёт получен; команды лица, рта, взгляда, моргания, анимации, камеры и кадра написаны в плагине 0.2 (проверка: `tools/bridge/selftest.py`)
 - [x] D3a: `render_frame` через Screenshot Manager, прозрачность (composite) подтверждена на живой Studio
-- [ ] D3b: `render_sequence` запускался на живой Studio (кадры идут, ответ был потерян из-за ошибки таймаута, исправлено в 0.5.1); первый клип `idle` без ручной работы: `python -m tools.brain.shoot --name idle --seconds 3 --loop` (ждёт повторного запуска)
+- [x] D3b: первый клип `idle` снят программой без ручной работы (серия кадров, сборка, проверка шва)
+- [ ] D3c: библиотека клипов одной командой `python -m tools.brain.library` (idle, talk_a, talk_b, think, wave, surprised, nod, shake, shy, greet, clap); `happy` ждёт калибровки эмоций, `point` не найден в каталоге
 - [ ] D4: Critic (VLM) и калибровка эмоций, краёв волос, шва цикла; автосъёмка библиотеки клипов
 - [ ] D5: образ Ани параметрами (рабочий вариант B), аудит `audit_card.py`
 - [ ] D6: шорт из одного текстового события (Director -> Executor -> съёмка -> `compose_short.py`)
