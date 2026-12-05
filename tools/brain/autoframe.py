@@ -20,6 +20,7 @@ from tools.brain import executor, shoot
 from tools.clip.clip_qa import _natural
 
 ALPHA_THR = 16
+FRONT_ANGLE = (0.0, 180.0, 0.0)      # Studio по умолчанию смотрит на персонажа спереди при yaw 180 (из первого опроса камеры: 15, 180, 0)
 
 
 def alpha_bbox(path, thr=ALPHA_THR):
@@ -118,7 +119,7 @@ def shoot_union(client, clips, out_dir, size, fps, char=None):
     paths = []
     for entry in clips:
         argv = ["--name", entry["name"], "--anim-name", entry.get("anim", entry["name"]), "--fps", str(fps), "--width", str(size[0]),
-                "--height", str(size[1]), "--downscale", "1", "--no-build", "--no-camera", "--frames-dir", out_dir, "--settle", "0.5"]
+                "--height", str(size[1]), "--downscale", "1", "--no-build", "--no-camera", "--frames-dir", out_dir, "--settle", "0.5", "--quiet"]
         if entry.get("personality"):
             argv += ["--personality", entry["personality"]]
         if entry.get("wrap_idle"):
@@ -143,12 +144,16 @@ def unique_anims(entries):
     return out
 
 
-def run(client, entries, out_dir, size=(270, 480), fps=10, margin=0.05, rounds=5, char=None, log=print):
+def run(client, entries, out_dir, size=(270, 480), fps=10, margin=0.05, rounds=5, char=None, log=print, angle=None):
     os.makedirs(out_dir, exist_ok=True)
     chars = client.list_chars()
     char = char if char is not None else chars[0]["key"]
     cam = camera_from_state(client.get_state(char)["camera"])
     start = dict(cam)
+    if angle is not None:                                  # явный ракурс вместо того, что случайно стоит в Studio
+        cam["angle"] = [float(v) for v in angle]
+        set_cam(client, cam)
+        log(f"Углы камеры заданы: {cam['angle']} (в Studio было {[round(v, 1) for v in start['angle']]})")
     clips = unique_anims(entries)
     J_ref, fov_ref = measure_jacobian(client, cam, out_dir, size)
     log(f"Связь камеры с кадром измерена при fov {fov_ref:.0f}: {J_ref.round(1).tolist()} пикселей на единицу")
@@ -173,6 +178,8 @@ def run(client, entries, out_dir, size=(270, 480), fps=10, margin=0.05, rounds=5
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Автоподбор кадра для клипов Ани")
     ap.add_argument("--save", action="store_true", help="записать character/camera.json")
+    ap.add_argument("--angle", nargs=3, type=float, metavar=("PITCH", "YAW", "ROLL"), help="явные углы камеры (иначе берутся текущие из Studio)")
+    ap.add_argument("--front", action="store_true", help="фронтальный ракурс: углы %s (то есть как у Studio по умолчанию без поворота мышью)" % (list(FRONT_ANGLE),))
     ap.add_argument("--margin", type=float, default=0.05)
     ap.add_argument("--rounds", type=int, default=5)
     ap.add_argument("--out", default=os.path.join("renders", "autoframe"))
@@ -183,7 +190,7 @@ def main(argv=None):
     entries = library.load_library()["clips"]
     out = a.out if os.path.isabs(a.out) else os.path.join(shoot.ROOT, a.out)
     with AniClient(a.host, a.port, timeout=60) as c:
-        res = run(c, entries, out, margin=a.margin, rounds=a.rounds)
+        res = run(c, entries, out, margin=a.margin, rounds=a.rounds, angle=a.angle or (FRONT_ANGLE if a.front else None))
     cam = res["camera"]
     print(f"Камера: цель {[round(v, 2) for v in cam['target']]}, углы {[round(v, 1) for v in cam['angle']]}, "
           f"расстояние {cam['distance']:.1f}, fov {cam['fov']:.1f}; {'всё помещается' if res['ok'] else 'не удалось уложиться за отведённые круги'}")

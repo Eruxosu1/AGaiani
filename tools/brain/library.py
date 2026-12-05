@@ -59,6 +59,8 @@ def run(client, entries, common, only=None, skip_existing=False, lib_root=None, 
         try:
             a = shoot.build_parser().parse_args(clip_args(e, common))
             res = shoot.run(client, a)
+            if res.get("sheet"):
+                log(f"  лист: {res['sheet']}")
             ok = res.get("built") in (None, 0)
             seam = res.get("seam")
             status = "OK" if ok else f"сборка не удалась ({res.get('built')})"
@@ -75,6 +77,14 @@ def run(client, entries, common, only=None, skip_existing=False, lib_root=None, 
     return rows
 
 
+def overview(entries, frames_root=None, out=None):
+    """Обзорный лист всей библиотеки (строка на клип) из уже снятых кадров renders/frames/<имя>."""
+    root = frames_root or os.path.join(ROOT, "renders", "frames")
+    out = out or os.path.join(ROOT, "renders", "library_overview.jpg")
+    rows = [(e["name"], os.path.join(root, e["name"])) for e in entries]
+    return shoot.contact_sheet.save_overview(rows, out)
+
+
 def table(rows):
     out = ["| Клип | Кадров | Шов цикла | Статус |", "|---|---|---|---|"]
     out += [f"| {n} | {c} | {s} | {st} |" for n, c, s, st in rows]
@@ -85,11 +95,16 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Снять библиотеку клипов Ани")
     ap.add_argument("--only", help="имена через запятую")
     ap.add_argument("--skip-existing", action="store_true")
+    ap.add_argument("--overview-only", action="store_true", help="ничего не снимать, только обновить renders/library_overview.jpg")
     ap.add_argument("--downscale", type=int, help="1: быстрее, но края хуже; по умолчанию из Screenshot Manager")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=protocol.PORT)
     a = ap.parse_args(argv)
     lib = load_library()
+    if a.overview_only:
+        out = overview(lib["clips"])
+        print(f"Обзор библиотеки: {out}" if out else "кадров в renders/frames нет")
+        return []
     common = ["--host", a.host, "--port", str(a.port)]
     if a.downscale:
         common += ["--downscale", str(a.downscale)]
@@ -97,6 +112,9 @@ def main(argv=None):
     with AniClient(a.host, a.port, timeout=60, log_path=os.path.join("renders", "sessions", "library.jsonl")) as c:
         rows = run(c, lib["clips"], common, only, a.skip_existing)
     print("\n" + table(rows))
+    out = overview(lib["clips"])
+    if out:
+        print(f"Обзор библиотеки (пришлите этот файл): {out}")
     for k, v in lib.get("pending", {}).items():
         print(f"не снято: {k}: {v}")
     return rows

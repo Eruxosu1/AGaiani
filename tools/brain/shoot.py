@@ -20,7 +20,7 @@ import time
 from tools.bridge import protocol
 from tools.bridge.client import AniClient
 from tools.brain import executor, lipsync
-from tools.clip import clip_qa
+from tools.clip import clip_qa, contact_sheet
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -36,8 +36,21 @@ def clear_pngs(folder):
         os.remove(p)
 
 
-def progress(st):
-    print(f"  снято {st.get('done')} из {st.get('total')} ({st.get('seconds')} с)", flush=True)
+def make_progress(label, quiet=False, step=25):
+    """Компактный прогресс: строка на каждые step % (вместо строки на каждые два кадра)."""
+    state = {"next": step}
+
+    def cb(st):
+        if quiet:
+            return
+        total = st.get("total") or 0
+        done = st.get("done") or 0
+        pct = 100.0 * done / total if total else 0
+        if done < total and pct >= state["next"]:
+            print(f"  {label}: {int(pct)}% ({done}/{total}, {st.get('seconds')} с)", flush=True)
+            while state["next"] <= pct:
+                state["next"] += step
+    return cb
 
 
 def resolve_anim(a, anims):
@@ -161,10 +174,15 @@ def run(client, a):
         client.set_anim(char, *idle)
         time.sleep(a.settle)
     preroll = a.preroll if a.preroll is not None else (20 if anim else 0)
+    t0 = time.time()
     client.render_sequence(out_dir, a.fps, total, plan=plan, preroll=preroll, width=a.width, height=a.height,
-                           downscale=a.downscale, on_progress=progress)
+                           downscale=a.downscale, on_progress=make_progress(a.name, a.quiet))
+    result["shoot_seconds"] = round(time.time() - t0, 1)
     result["frames_written"] = len(glob.glob(os.path.join(out_dir, "*.png")))
     result["qa"] = clip_qa.analyze(out_dir)
+    if not a.no_sheet and not a.quiet:                 # лист клипа: одна лёгкая картинка вместо сотни кадров
+        sheet_dir = os.path.join(ROOT if not os.path.isabs(a.frames_dir) else "", os.path.dirname(a.frames_dir) or "renders", "sheets")
+        result["sheet"] = contact_sheet.clip_sheet(out_dir, os.path.join(sheet_dir, a.name + ".png"))
     if not a.no_build:
         cmd = [sys.executable, os.path.join(ROOT, "tools", "clip", "build_clip.py"), out_dir, "--name", a.name,
                "--fps", str(a.fps), "--emotion", a.emotion]
@@ -205,6 +223,8 @@ def build_parser():
     ap.add_argument("--char", type=int)
     ap.add_argument("--frames-dir", default=os.path.join("renders", "frames"))
     ap.add_argument("--no-build", action="store_true", help="только кадры, без сборки клипа")
+    ap.add_argument("--no-sheet", action="store_true", help="не делать контактный лист клипа")
+    ap.add_argument("--quiet", action="store_true", help="без прогресса и листа (для вложенных запусков, например автоподбора камеры)")
     ap.add_argument("--dry-run", action="store_true", help="показать план, ничего не снимать")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=protocol.PORT)
@@ -222,6 +242,10 @@ def report(res):
     if res.get("qa"):
         qa = res["qa"]
         print("Проверка кадров:", clip_qa.summary(qa) or "резких переходов и обрезки нет")
+    if res.get("shoot_seconds") and res.get("count"):
+        print(f"Съёмка: {res['shoot_seconds']} с, {res['shoot_seconds'] / res['count']:.2f} с на кадр")
+    if res.get("sheet"):
+        print(f"Лист клипа: {res['sheet']}")
     if res.get("built") is not None:
         print(res["build_output"])
 
