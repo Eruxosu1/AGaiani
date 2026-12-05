@@ -323,7 +323,9 @@ def test_library_runs_all_clips_and_survives_failure(tmp_path, srv):
         rows = library.run(c, entries, common, log=lines.append)
     names = [r[0] for r in rows]
     assert names == ["idle", "bad", "oops"]
-    assert rows[0][3] == "OK" and rows[1][3] == "OK" and rows[2][3].startswith("отказ")
+    assert rows[2][3].startswith("отказ")
+    assert all(r[3].startswith(("OK", "проверить")) for r in rows[:2])
+    assert "обрезка" in rows[0][3]                      # в поддельной Studio верх «персонажа» вне кадра: проверка должна это сообщить
     assert "| idle |" in library.table(rows)
     with AniClient(port=srv.port) as c:
         only = library.run(c, entries, common, only={"idle"}, log=lines.append)
@@ -340,3 +342,73 @@ def test_library_json_is_consistent_with_whitelist():
         key = c.get("anim", c["name"])
         assert executor.resolve_clip(anims, key, c.get("personality")) is not None, c
         assert executor.anim_allowed(anims, *executor.resolve_clip(anims, key, c.get("personality"))["anim"]), c
+
+
+def test_wrap_idle_adds_snapshot_blend_ops_in_order(tmp_path, srv):
+    res = _shoot(["--name", "wave", "--wrap-idle", "0.2", "--blend", "0.2"], tmp_path, srv)
+    assert res["blend_frames"] == 2
+    seq = [(r["cmd"], r.get("no", r.get("frames"))) for r in srv.state.history if r["cmd"] in ("pose_snapshot", "set_anim", "pose_blend")]
+    assert seq == [("set_anim", 68), ("set_anim", 61),                                   # измерение длины, старт в ожидании
+                   ("pose_snapshot", None), ("set_anim", 68), ("pose_blend", 2),         # ожидание -> жест
+                   ("pose_snapshot", None), ("set_anim", 61), ("pose_blend", 2)]         # жест -> ожидание
+
+
+def test_blend_zero_means_hard_cut(tmp_path, srv):
+    _shoot(["--name", "wave", "--wrap-idle", "0.2", "--blend", "0"], tmp_path, srv)
+    assert not any(r["cmd"] in ("pose_snapshot", "pose_blend") for r in srv.state.history)
+
+
+def test_camera_json_is_applied_unless_disabled(tmp_path, srv):
+    cam = {"target": [0.5, 9.0, 0], "angle": [10, 180, 0], "distance": 30.0, "fov": 28.0}
+    orig = executor.load_camera
+    executor.load_camera = lambda *a, **k: cam
+    try:
+        _shoot(["--name", "idle"], tmp_path, srv)
+        assert srv.state.camera["fov"] == 28.0 and srv.state.camera["distance"] == 30.0
+        srv.state.camera["fov"] = 23.0
+        _shoot(["--name", "idle", "--no-camera"], tmp_path, srv)
+        assert srv.state.camera["fov"] == 23.0
+    finally:
+        executor.load_camera = orig
+
+
+def test_camera_json_roundtrip_and_null_means_unset(tmp_path):
+    p = tmp_path / "camera.json"
+    assert executor.load_camera(str(p)) is None
+    cam = {"target": [0.1234567, 10, 0], "angle": [15, 180, 0], "distance": 25, "fov": 31.23456}
+    executor.save_camera(cam, str(p))
+    got = executor.load_camera(str(p))
+    assert got["fov"] == 31.235 and got["target"][0] == 0.123
+    assert executor.load_camera() is None or isinstance(executor.load_camera(), dict)    # файл в репозитории: null = не задано
+
+
+def test_shoot_reports_qa(tmp_path, srv):
+    res = _shoot(["--name", "idle"], tmp_path, srv)
+    assert res["qa"]["frames"] == 20 and "crop" in res["qa"]
+
+
+@pytest.mark.skipif(__import__("shutil").which("ffmpeg") is None, reason="нужен ffmpeg")
+def test_build_output_encoding_and_seam_parsed(tmp_path, srv):
+    from tools.brain import shoot
+    a = shoot.build_parser().parse_args(["--name", "enc_test", "--anim-name", "idle", "--loop", "--settle", "0", "--width", "64",
+                                         "--height", "64", "--fps", "10", "--seconds", "1", "--frames-dir", str(tmp_path / "fr"),
+                                         "--port", str(srv.port)])
+    try:
+        with AniClient(port=srv.port) as c:
+            res = shoot.run(c, a)
+        assert res["built"] == 0 and res["seam"] is not None              # русский вывод build_clip разобран в UTF-8
+        assert "Шов цикла" in res["build_output"]
+    finally:
+        import shutil
+        shutil.rmtree(os.path.join(shoot.ROOT, "renders", "library", "ani_main", "enc_test"), ignore_errors=True)
+
+
+def test_library_status_reports_problems_from_qa():
+    from tools.brain import library
+    from tools.clip import clip_qa
+    qa = {"frames": 30, "median_diff": 1.0, "jumps": [{"i": 14, "diff": 20.0, "ratio": 9.0}], "crop": {"left": 12}}
+    s = clip_qa.summary(qa)
+    assert "14" in s and "left" in s and clip_qa.summary({"jumps": [], "crop": {}}) == ""
+
+
+import os   # noqa: E402  (для теста кодировки)

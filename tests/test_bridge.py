@@ -202,3 +202,11 @@ def test_render_sequence_progress_callback(server, tmp_path):
         c.render_sequence(str(tmp_path / "s"), 30, 2, width=16, height=16, on_progress=seen.append, poll=0.01)
         assert c.anim_info(0)["state"]["length"] == 2.0
     assert seen and seen[-1]["done"] == 2
+
+
+def test_pose_commands_validation_and_mock(server):
+    assert protocol.validate("pose_snapshot", {"char": 0}) == []
+    assert protocol.validate("pose_blend", {"char": 0, "frames": 6}) == []
+    assert protocol.validate("pose_blend", {"char": 0, "frames": 0})
+    with AniClient(port=server.port) as c:
+        assert c.pose_snapshot(0) is True and c.pose_blend(0, 5) is True

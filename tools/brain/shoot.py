@@ -20,6 +20,7 @@ import time
 from tools.bridge import protocol
 from tools.bridge.client import AniClient
 from tools.brain import executor, lipsync
+from tools.clip import clip_qa
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -94,6 +95,10 @@ def run(client, a):
     wrap = float(a.wrap_idle or 0) if anim and not a.wav else 0.0
     idle = executor.resolve_clip(anims, "idle", a.personality)["anim"] if wrap else None
 
+    cam = None if a.no_camera else executor.load_camera()
+    if cam and not a.dry_run:
+        client.set_camera(cam["target"], cam["angle"], cam["distance"], cam["fov"])
+
     # длина анимации (и пауза на переход) нужны только для настоящей съёмки
     length = None
     if anim and not a.dry_run:
@@ -129,16 +134,25 @@ def run(client, a):
     frames, warnings = executor.build_timeline(script, a.fps, mouth, emotions, total_s=total / a.fps,
                                                look=executor.load_look(), anims=anims)
     frames = (frames + [[] for _ in range(total)])[:total] if len(frames) < total else frames[:total]
+    blend = int(round(a.blend * a.fps)) if pad and a.blend > 0 else 0
+
+    def transition(triple):
+        """Смена анимации; с blend: запомнить позу, сменить, плавно подмешивать старую позу."""
+        g, c, n = triple
+        ops = [{"cmd": "pose_snapshot"}] if blend else []
+        ops.append({"cmd": "set_anim", "group": g, "category": c, "no": n})
+        if blend:
+            ops.append({"cmd": "pose_blend", "frames": blend})
+        return ops
+
     if pad:
-        g, c, n = anim
-        frames[pad].append({"cmd": "set_anim", "group": g, "category": c, "no": n})
-        gi, ci, ni = idle
-        frames[pad + n_main].append({"cmd": "set_anim", "group": gi, "category": ci, "no": ni})
+        frames[pad].extend(transition(anim))
+        frames[pad + n_main].extend(transition(idle))
     plan = make_plan(char, frames)
 
     out_dir = os.path.join(ROOT if not os.path.isabs(a.frames_dir) else "", a.frames_dir, a.name)
     result = {"char": char, "count": total, "out_dir": out_dir, "warnings": warnings, "built": None, "anim": anim,
-              "anim_game_name": anim_name, "anim_length_s": length, "seam": None}
+              "anim_game_name": anim_name, "anim_length_s": length, "seam": None, "qa": None, "blend_frames": blend}
     if a.dry_run:
         return result
 
@@ -150,12 +164,14 @@ def run(client, a):
     client.render_sequence(out_dir, a.fps, total, plan=plan, preroll=preroll, width=a.width, height=a.height,
                            downscale=a.downscale, on_progress=progress)
     result["frames_written"] = len(glob.glob(os.path.join(out_dir, "*.png")))
+    result["qa"] = clip_qa.analyze(out_dir)
     if not a.no_build:
         cmd = [sys.executable, os.path.join(ROOT, "tools", "clip", "build_clip.py"), out_dir, "--name", a.name,
                "--fps", str(a.fps), "--emotion", a.emotion]
         if a.loop:
             cmd.append("--loop")
-        p = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}        # иначе русский вывод в другой кодировке и шов не разобрать
+        p = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
         result["built"] = p.returncode
         result["build_output"] = (p.stdout + p.stderr).strip()
         m = re.search(r"Шов цикла:\s*([0-9.]+)", result["build_output"])
@@ -175,6 +191,8 @@ def build_parser():
     ap.add_argument("--anim-name", help="имя из character/anims.json (idle, wave, think ...); по умолчанию то же, что --name")
     ap.add_argument("--personality", help="характер анимаций: neutral, easygoing, confident, willful, lazy, positive")
     ap.add_argument("--wrap-idle", type=float, default=0.0, help="секунд ожидания до и после жеста")
+    ap.add_argument("--blend", type=float, default=0.25, help="секунд плавного перехода между анимациями (0: резкая смена); работает с --wrap-idle")
+    ap.add_argument("--no-camera", action="store_true", help="не менять камеру Studio (иначе берётся character/camera.json)")
     ap.add_argument("--wav", help="голос: рот по громкости, длина клипа по файлу")
     ap.add_argument("--talk", action="store_true", help="говорящий рот без голоса (синтетический, зацикливается)")
     ap.add_argument("--seed", type=int, default=1, help="вариант синтетической речи")
@@ -199,6 +217,11 @@ def report(res):
         print(f"Анимация: {res['anim']} ({res.get('anim_game_name')}), длина в Studio: {res.get('anim_length_s')}")
     for w in res["warnings"]:
         print("предупреждение:", w)
+    if res.get("blend_frames"):
+        print(f"Плавный переход между анимациями: {res['blend_frames']} кадров")
+    if res.get("qa"):
+        qa = res["qa"]
+        print("Проверка кадров:", clip_qa.summary(qa) or "резких переходов и обрезки нет")
     if res.get("built") is not None:
         print(res["build_output"])
 

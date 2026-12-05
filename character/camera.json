@@ -1,0 +1,7 @@
+{
+  "_status": "рамка кадра для всех клипов; null = не менять камеру Studio. Заполняется tools/brain/autoframe.py так, чтобы руки, голова и жесты не обрезались.",
+  "target": null,
+  "angle": null,
+  "distance": null,
+  "fov": null
+}

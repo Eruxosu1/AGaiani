@@ -16,7 +16,7 @@ class _State:
         self.chars = {0: {"name": "MockAni", "expression": {"eyebrow": 0, "eyes": 0, "mouth": 0},
                           "mouth_open": 0.0, "blink": True, "look": {},
                           "anim": None}}
-        self.camera = {"target": [0, 1, 0], "angle": [0, 0, 0], "distance": 3.0, "fov": 23.0}
+        self.camera = {"target": [0, 10, 0], "angle": [15, 180, 0], "distance": 25.0, "fov": 23.0}
         self.members = {}
         self.frames = 0
         self.seq = {"running": False, "done": 0, "total": 0, "error": None, "out_dir": None, "seconds": 0.0}
@@ -36,6 +36,23 @@ def _anim_catalog():
     out += [{"group": 0, "category": 5, "no": 0, "name": "周りを見る1"}, {"group": 0, "category": 5, "no": 6, "name": "片手上げて挨拶"},
             {"group": 0, "category": 5, "no": 11, "name": "запрещённая (тест)"}, {"group": 1, "category": 100, "no": 4, "name": "запрещённая группа (тест)"}]
     return out
+
+
+def _render_rect(st, w, h, width_units):
+    """Модель кадра: «персонаж» это прямоугольник x in [-w/2, w/2], y in [2, 14.5] (низ обрезается кадром, как у настоящего); камера смотрит на target, изображение по x зеркальное
+    (как при повороте камеры на 180 градусов). Нужен, чтобы проверять autoframe без игры."""
+    import math
+    from PIL import Image, ImageDraw
+    cam = st.camera
+    tx, ty = cam["target"][0], cam["target"][1]
+    scale = h / (2 * cam["distance"] * math.tan(math.radians(cam["fov"]) / 2))
+    def px(x, y):
+        return (w / 2 - (x - tx) * scale, h / 2 - (y - ty) * scale)
+    x0, y0 = px(width_units / 2, 14.5)
+    x1, y1 = px(-width_units / 2, 2.0)
+    im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    ImageDraw.Draw(im).rectangle([x0, y0, x1, y1], fill=(200, 120, 120, 255))
+    return im
 
 
 def _char(st, req):
@@ -72,10 +89,15 @@ def handle(st, req):
             for i in range(n):
                 for op in (plan[i] if i < len(plan) else []):
                     handle(st, {k: v for k, v in op.items()})
-                Image.new("RGBA", (w, h), (i * 7 % 256, 0, 0, 255 if i % 2 else 0)).save(os.path.join(req["out_dir"], f"{start + i:0{pad}d}.png"))
+                import math as _m
+                wu = 2.5 + 2.5 * _m.sin(_m.pi * i / max(1, n - 1))            # «руки» расходятся и сходятся
+                _render_rect(st, w, h, wu).save(os.path.join(req["out_dir"], f"{start + i:0{pad}d}.png"))
                 st.frames += 1
             st.seq = {"running": False, "done": n, "total": n, "error": None, "out_dir": req["out_dir"], "seconds": 0.0}
             return {"started": True, "count": n}
+        if cmd in ("pose_snapshot", "pose_blend"):
+            _char(st, req)
+            return True
         if cmd == "sequence_status":
             return st.seq
         if cmd == "sequence_cancel":
@@ -135,7 +157,7 @@ def handle(st, req):
             import os
             w, h = req.get("width", 64), req.get("height", 64)
             os.makedirs(os.path.dirname(os.path.abspath(req["path"])), exist_ok=True)
-            Image.new("RGBA", (w, h), (0, 0, 0, 0)).save(req["path"])
+            _render_rect(st, w, h, 3.0).save(req["path"])
             st.frames += 1
             return {"path": req["path"], "width": w, "height": h}
     raise ValueError(f"mock: не реализовано {cmd}")

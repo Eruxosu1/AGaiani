@@ -6,9 +6,10 @@
 Человек не настраивает Studio и не снимает клипы: программа сама управляет параметрами Ани, сама снимает и оценивает кадры, управляет ей нейросеть. Старая ручная инструкция `docs/08_NEXT_STEPS.md` остаётся запасным путём.
 
 ## Следующие шаги (начните отсюда)
-1. Закрыть Studio, накатить патч, собрать плагин: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-plugin.ps1 -Deploy`; запустить Studio через Mod Organizer, загрузить Main.
-2. `python -m tools.brain.shoot --name idle --loop`: клип ожидания с точной длиной анимации (шов цикла должен стать малым). Прислать вывод.
-3. `python -m tools.brain.library --skip-existing`: вся библиотека (около 15-20 минут), прислать итоговую таблицу.
+1. Закрыть Studio, накатить патч, собрать плагин (0.6.0): `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-plugin.ps1 -Deploy`; запустить Studio через Mod Organizer, загрузить Main.
+2. `python -m tools.brain.autoframe --save`: программа сама подберёт рамку кадра, чтобы жесты не обрезались (`character/camera.json`).
+3. Проверка одного жеста: `python -m tools.brain.shoot --name greet --wrap-idle 0.6`, затем `python -m tools.clip.clip_qa renders\frames\greet` (перескоки и обрезка) и `python -m tools.clip.contact_sheet renders\frames\greet --every 5 --out renders\greet_sheet.png`.
+4. Если хорошо: `python -m tools.brain.library` (пересъёмка всей библиотеки, около 20 минут).
 4. Дальше всё делает программа: калибровка эмоций и взгляда (D4), образ Ани (D5), шорт из события (D6).
 
 ## Этап A: визуал и библиотека клипов (без кода)
@@ -47,7 +48,8 @@
 - [x] D2: `probe_api.py` на живой Studio, отчёт получен; команды лица, рта, взгляда, моргания, анимации, камеры и кадра написаны в плагине 0.2 (проверка: `tools/bridge/selftest.py`)
 - [x] D3a: `render_frame` через Screenshot Manager, прозрачность (composite) подтверждена на живой Studio
 - [x] D3b: первый клип `idle` снят программой без ручной работы (серия кадров, сборка, проверка шва)
-- [ ] D3c: библиотека клипов одной командой `python -m tools.brain.library` (idle, talk_a, talk_b, think, wave, surprised, nod, shake, shy, greet, clap); `happy` ждёт калибровки эмоций, `point` не найден в каталоге
+- [x] D3c: библиотека клипов одной командой `python -m tools.brain.library`: 10 клипов сняты (idle, talk_a, talk_b, think, wave, surprised, nod, shake, shy, greet, clap); `happy` ждёт калибровки эмоций, `point` не найден в каталоге
+- [ ] D3d: качество клипов: плавные переходы между анимациями (pose_snapshot/pose_blend в плагине 0.6.0), автоподбор рамки кадра без обрезки (`tools/brain/autoframe.py`), автопроверка (`tools/clip/clip_qa.py`: перескоки и обрезка); пересъёмка библиотеки
 - [ ] D4: Critic (VLM) и калибровка эмоций, краёв волос, шва цикла; автосъёмка библиотеки клипов
 - [ ] D5: образ Ани параметрами (рабочий вариант B), аудит `audit_card.py`
 - [ ] D6: шорт из одного текстового события (Director -> Executor -> съёмка -> `compose_short.py`)

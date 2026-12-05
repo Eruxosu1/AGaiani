@@ -64,6 +64,9 @@ def run(client, entries, common, only=None, skip_existing=False, lib_root=None, 
             status = "OK" if ok else f"сборка не удалась ({res.get('built')})"
             if ok and e.get("loop") and seam is not None and seam > 3:
                 status = f"OK, но шов цикла заметен ({seam})"
+            problems = shoot.clip_qa.summary(res["qa"]) if res.get("qa") else ""
+            if problems:
+                status = (status if status != "OK" else "проверить") + ": " + problems
             rows.append((name, res["count"], "-" if seam is None else seam, status))
         except SystemExit as ex:
             rows.append((name, "-", "-", f"отказ: {ex}"))

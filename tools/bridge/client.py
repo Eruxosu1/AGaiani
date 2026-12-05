@@ -160,6 +160,12 @@ class AniClient:
                 raise BridgeError(f"серия не завершилась за {limit} с, отправлена отмена")
             time.sleep(poll)
 
+    def pose_snapshot(self, char):
+        return self.call("pose_snapshot", char=char)
+
+    def pose_blend(self, char, frames):
+        return self.call("pose_blend", char=char, frames=int(frames))
+
     def sequence_status(self):
         return self.call("sequence_status")
 

@@ -21,12 +21,20 @@ namespace AniBridge
     public class AniBridgePlugin : BaseUnityPlugin
     {
         public const string Guid = "agaiani.anibridge";
-        public const string Version = "0.5.1";
+        public const string Version = "0.6.0";
         public const int Protocol = 1;
 
         ConfigEntry<int> _port;
         ConfigEntry<bool> _direct;
         SeqState _seq = new SeqState();
+
+        // Плавный переход между анимациями: pose_snapshot запоминает локальные повороты и позиции костей,
+        // pose_blend на N шагов подмешивает запомненную позу к новой (вес растёт 0 -> 1, сглаженно).
+        class PoseSnap { public Transform[] T; public Quaternion[] R; public Vector3[] P; }
+        PoseSnap _snap;
+        bool _blendOn;
+        int _blendTotal, _blendStep;
+        static readonly string[] BlendSkip = { "hair", "mune", "bust", "skirt", "acc_" };   // динамические кости и аксессуары не трогаем
         TcpListener _listener;
         volatile bool _stop;
         readonly ConcurrentQueue<Job> _jobs = new ConcurrentQueue<Job>();
@@ -72,6 +80,21 @@ namespace AniBridge
                 try { j.Response = Dispatch(j); }
                 catch (Exception e) { j.Response = Err(null, e.Message); }
                 if (j.Response != null) j.Done.Set();
+            }
+        }
+
+        void LateUpdate()
+        {
+            if (!_blendOn || _snap == null) return;
+            if (_blendStep >= _blendTotal) { _blendOn = false; return; }
+            float t = (float)_blendStep / _blendTotal;
+            float w = t * t * (3f - 2f * t);
+            for (int i = 0; i < _snap.T.Length; i++)
+            {
+                Transform tr = _snap.T[i];
+                if (tr == null) continue;
+                tr.localRotation = Quaternion.Slerp(_snap.R[i], tr.localRotation, w);
+                tr.localPosition = Vector3.Lerp(_snap.P[i], tr.localPosition, w);
             }
         }
 
@@ -232,6 +255,33 @@ namespace AniBridge
                         _seq = new SeqState { Running = true, Total = seqCount, OutDir = seqDir, T0 = Time.realtimeSinceStartup, T1 = Time.realtimeSinceStartup };
                         StartCoroutine(RenderSeqCo(_seq, req, seqDir, seqFps, seqCount));
                         return Ok(id, new Dictionary<string, object> { { "started", true }, { "count", seqCount } });
+                    }
+                    case "pose_snapshot":
+                    {
+                        Component animComp = Reflect.Resolve(Oci(req), "charAnimeCtrl.animator") as Component;
+                        if (animComp == null) throw new Exception("аниматор персонажа не найден (charAnimeCtrl.animator)");
+                        var allT = animComp.transform.GetComponentsInChildren<Transform>(true);
+                        var keep = new List<Transform>();
+                        for (int ti = 1; ti < allT.Length; ti++)          // 0: корень, его не трогаем
+                        {
+                            string low = allT[ti].name.ToLowerInvariant();
+                            bool skip = false;
+                            foreach (string token in BlendSkip) if (low.Contains(token)) { skip = true; break; }
+                            if (!skip) keep.Add(allT[ti]);
+                        }
+                        var snap = new PoseSnap { T = keep.ToArray(), R = new Quaternion[keep.Count], P = new Vector3[keep.Count] };
+                        for (int ki = 0; ki < keep.Count; ki++) { snap.R[ki] = keep[ki].localRotation; snap.P[ki] = keep[ki].localPosition; }
+                        _snap = snap;
+                        _blendOn = false;
+                        return Ok(id, new Dictionary<string, object> { { "bones", keep.Count }, { "skipped", allT.Length - 1 - keep.Count } });
+                    }
+                    case "pose_blend":
+                    {
+                        if (_snap == null) throw new Exception("сначала pose_snapshot");
+                        _blendTotal = Math.Max(1, Convert.ToInt32(req["frames"]));
+                        _blendStep = 0;
+                        _blendOn = true;
+                        return Ok(id, true);
                     }
                     case "sequence_status":
                         return Ok(id, SeqInfo(_seq));
@@ -537,6 +587,7 @@ namespace AniBridge
                     Time.timeScale = 1f;
                     yield return null;      // ровно один кадр игры = 1/fps секунды
                     Time.timeScale = 0f;
+                    if (_blendOn) _blendStep++;
                     if (idx < 0) continue;
                     var r = new CaptureResult();
                     string file = Path.Combine(outDir, (startIdx + idx).ToString().PadLeft(pad, '0') + ".png");

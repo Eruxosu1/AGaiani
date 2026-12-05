@@ -26,6 +26,28 @@ def load_anims(path=ANIMS_PATH):
         return json.load(f)
 
 
+CAMERA_PATH = os.path.join(ROOT, "character", "camera.json")
+
+
+def load_camera(path=CAMERA_PATH):
+    """Рамка кадра: {target, angle, distance, fov} или None, если не задана (значения null)."""
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8") as f:
+        d = json.load(f)
+    cam = {k: d.get(k) for k in ("target", "angle", "distance", "fov")}
+    return cam if all(v is not None for v in cam.values()) else None
+
+
+def save_camera(cam, path=CAMERA_PATH, note=None):
+    d = {"_status": note or "рамка кадра для всех клипов (подобрана tools/brain/autoframe.py)",
+         "target": [round(float(v), 3) for v in cam["target"]], "angle": [round(float(v), 3) for v in cam["angle"]],
+         "distance": round(float(cam["distance"]), 3), "fov": round(float(cam["fov"]), 3)}
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+
+
 def anim_allowed(anims, group, category, no):
     """Только анимации из белого списка (SFW): диапазоны allowed_ranges."""
     return any(g == group and c == category and lo <= no <= hi for g, c, lo, hi in anims.get("allowed_ranges", []))

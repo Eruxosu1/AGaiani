@@ -50,6 +50,15 @@ COMMANDS = {
                  "width": _a("int", False, min=16, max=8192), "height": _a("int", False, min=16, max=8192),
                  "downscale": _a("int", False, min=1, max=4), "alpha": _a("bool", False), "alpha_mode": _a("str", False)},
     },
+    "pose_snapshot": {
+        "status": "core", "doc": "Запомнить текущую позу костей персонажа (для плавного перехода в следующую анимацию).",
+        "args": {"char": _a("int", True, min=0)},
+    },
+    "pose_blend": {
+        "status": "core",
+        "doc": "Плавно подмешивать запомненную позу к новой анимации в течение frames шагов времени (после set_anim; только внутри render_sequence).",
+        "args": {"char": _a("int", True, min=0), "frames": _a("int", True, min=1, max=240)},
+    },
     "sequence_status": {
         "status": "core", "doc": "Прогресс серии render_sequence: running, done, total, error, seconds.", "args": {},
     },

@@ -16,7 +16,7 @@
     {
       "name": "talk_b",
       "anim": "idle",
-      "personality": "confident",
+      "personality": "neutral",
       "loop": true,
       "talk": true,
       "seed": 2
