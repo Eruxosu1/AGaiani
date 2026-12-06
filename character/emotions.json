@@ -1,29 +1,57 @@
 {
-  "_status": "neutral = 0/0/0 подтверждено чтением get_state (исходное состояние Main); остальные null до калибровки (D4)",
-  "_format": "eyebrow/eyes/mouth: номера шаблонов лица в HS2; null = не задано",
-  "neutral": {
-    "eyebrow": 0,
-    "eyes": 0,
-    "mouth": 0
-  },
-  "happy": {
-    "eyebrow": null,
-    "eyes": null,
-    "mouth": null
-  },
-  "surprised": {
-    "eyebrow": null,
-    "eyes": null,
-    "mouth": null
-  },
-  "thinking": {
-    "eyebrow": null,
-    "eyes": null,
-    "mouth": null
-  },
-  "sad": {
-    "eyebrow": null,
-    "eyes": null,
-    "mouth": null
-  }
+ "_status": "neutral 0/0/0 подтверждено; остальные подобраны tools/brain/calibrate.py (модель qwen2.5vl оценила крупные планы); confidence low: проверьте по renders/calibration/emotions_sheet.jpg",
+ "_format": "eyebrow/eyes/mouth: номера шаблонов лица в HS2; null = не задано",
+ "neutral": {
+  "eyebrow": 0,
+  "eyes": 0,
+  "mouth": 0
+ },
+ "happy": {
+  "eyebrow": 0,
+  "eyes": 0,
+  "mouth": 18,
+  "confidence": "ok",
+  "score": 10.0,
+  "margin": 10.0
+ },
+ "surprised": {
+  "eyebrow": 0,
+  "eyes": 0,
+  "mouth": 10,
+  "confidence": "ok",
+  "score": 9.0,
+  "margin": 8.0
+ },
+ "thinking": {
+  "eyebrow": 0,
+  "eyes": 0,
+  "mouth": 0,
+  "confidence": "low",
+  "score": 0.0,
+  "margin": -9.0
+ },
+ "sad": {
+  "eyebrow": 0,
+  "eyes": 12,
+  "mouth": 90,
+  "confidence": "low",
+  "score": 1.0,
+  "margin": -8.0
+ },
+ "angry": {
+  "eyebrow": 0,
+  "eyes": 0,
+  "mouth": 0,
+  "confidence": "low",
+  "score": 0.0,
+  "margin": -9.0
+ },
+ "shy": {
+  "eyebrow": 0,
+  "eyes": 0,
+  "mouth": 0,
+  "confidence": "low",
+  "score": 0.0,
+  "margin": -9.0
+ }
 }
