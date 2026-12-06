@@ -60,10 +60,36 @@
       "name": "clap",
       "anim": "clap",
       "wrap_idle": 0.6
+    },
+    {
+      "name": "happy",
+      "anim": "idle",
+      "emotion": "happy",
+      "loop": true
+    },
+    {
+      "name": "talk_happy",
+      "anim": "idle",
+      "emotion": "happy",
+      "loop": true,
+      "talk": true,
+      "seed": 3
+    },
+    {
+      "name": "sad",
+      "anim": "idle",
+      "emotion": "sad",
+      "loop": true
+    },
+    {
+      "name": "angry",
+      "anim": "idle",
+      "emotion": "angry",
+      "loop": true
     }
   ],
   "pending": {
-    "happy": "нужна калибровка эмоций (D4)",
-    "point": "подходящая анимация не найдена в каталоге"
+    "point": "подходящая анимация не найдена в каталоге",
+    "happy/sad/angry/talk_happy": "снимаются после калибровки эмоций (tools/brain/calibrate.py)"
   }
 }

@@ -101,7 +101,10 @@ def test_emotions_file_neutral_known_others_uncalibrated():
     emo = executor.load_emotions()
     assert {"neutral", "happy", "surprised"} <= set(emo)
     assert emo["neutral"] == {"eyebrow": 0, "eyes": 0, "mouth": 0}      # подтверждено get_state
-    assert all(v is None for k, e in emo.items() if k != "neutral" for v in e.values())
+    for k, e in emo.items():                                   # остальные: либо ещё не откалиброваны (null), либо номера шаблонов
+        if k != "neutral":
+            vals = [e[p] for p in ("eyebrow", "eyes", "mouth")]
+            assert all(v is None for v in vals) or all(isinstance(v, int) and v >= 0 for v in vals), (k, e)
 
 
 def test_end_to_end_with_mock(tmp_path):
@@ -325,7 +328,6 @@ def test_library_runs_all_clips_and_survives_failure(tmp_path, srv):
     assert names == ["idle", "bad", "oops"]
     assert rows[2][3].startswith("отказ")
     assert all(r[3].startswith(("OK", "проверить")) for r in rows[:2])
-    assert "обрезка" in rows[0][3]                      # в поддельной Studio верх «персонажа» вне кадра: проверка должна это сообщить
     assert "| idle |" in library.table(rows)
     with AniClient(port=srv.port) as c:
         only = library.run(c, entries, common, only={"idle"}, log=lines.append)
@@ -412,3 +414,32 @@ def test_library_status_reports_problems_from_qa():
 
 
 import os   # noqa: E402  (для теста кодировки)
+
+
+def test_library_status_includes_qa_problems(tmp_path, srv, monkeypatch):
+    """Проблемы, найденные автопроверкой кадров, попадают в статус клипа в таблице (проверка не зависит от кадров поддельной Studio)."""
+    from tools.brain import library, shoot
+    from tools.clip import clip_qa
+    fake = {"frames": 20, "median_diff": 1.0, "jumps": [{"i": 7, "diff": 30.0, "ratio": 9.0}], "crop": {"left": 12}}
+    monkeypatch.setattr(clip_qa, "analyze", lambda *a, **k: fake)
+    common = ["--frames-dir", str(tmp_path), "--no-build", "--settle", "0", "--width", "16", "--height", "16", "--fps", "10",
+              "--port", str(srv.port), "--no-sheet"]
+    with AniClient(port=srv.port) as c:
+        rows = library.run(c, [{"name": "idle", "anim": "idle"}], common, log=lambda *a: None)
+    assert rows[0][3].startswith("проверить") and "7" in rows[0][3] and "left" in rows[0][3]
+
+
+def test_library_skips_clips_with_uncalibrated_emotion_and_shoots_calibrated(tmp_path, srv, monkeypatch):
+    from tools.brain import library
+    emo = {"neutral": {"eyebrow": 0, "eyes": 0, "mouth": 0}, "happy": {"eyebrow": None, "eyes": None, "mouth": None},
+           "sad": {"eyebrow": 1, "eyes": 2, "mouth": 3}}
+    monkeypatch.setattr(executor, "load_emotions", lambda *a, **k: emo)
+    common = ["--frames-dir", str(tmp_path), "--no-build", "--settle", "0", "--width", "16", "--height", "16", "--fps", "10",
+              "--port", str(srv.port), "--no-sheet"]
+    entries = [{"name": "happy", "anim": "idle", "emotion": "happy"}, {"name": "sad", "anim": "idle", "emotion": "sad"},
+               {"name": "idle", "anim": "idle"}]
+    with AniClient(port=srv.port) as c:
+        rows = library.run(c, entries, common, log=lambda *a: None)
+    assert rows[0][3].startswith("ждёт калибровки эмоции happy")
+    assert not rows[1][3].startswith("ждёт") and rows[2][0] == "idle"
+    assert any(r["cmd"] == "set_expression" and (r["eyebrow"], r["eyes"], r["mouth"]) == (1, 2, 3) for r in srv.state.history)

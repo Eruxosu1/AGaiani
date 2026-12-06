@@ -6,11 +6,14 @@
 Человек не настраивает Studio и не снимает клипы: программа сама управляет параметрами Ани, сама снимает и оценивает кадры, управляет ей нейросеть. Старая ручная инструкция `docs/08_NEXT_STEPS.md` остаётся запасным путём.
 
 ## Следующие шаги (начните отсюда)
+0. Проверка цепочки до калибровки (можно параллельно): `python tools\clip\compose_short.py promo.mp4 --clip wave --pos bl --width 600 --start 1.5 --fade 0.4 --out renders\first_short.mp4`, прислать кадр результата.
+
 1. Закрыть Studio, накатить патч, собрать плагин (0.6.0): `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-plugin.ps1 -Deploy`; запустить Studio через Mod Organizer, загрузить Main.
 2. `python -m tools.brain.autoframe --save`: программа сама подберёт рамку кадра, чтобы жесты не обрезались (`character/camera.json`).
 3. Проверка одного жеста: `python -m tools.brain.shoot --name greet --wrap-idle 0.6`, затем `python -m tools.clip.clip_qa renders\frames\greet` (перескоки и обрезка) и `python -m tools.clip.contact_sheet renders\frames\greet --every 5 --out renders\greet_sheet.png`.
 4. Если хорошо: `python -m tools.brain.library` (пересъёмка всей библиотеки, около 20 минут).
-4. Дальше всё делает программа: калибровка эмоций и взгляда (D4), образ Ани (D5), шорт из события (D6).
+4. Калибровка эмоций (D4): `python -m tools.brain.calibrate status` покажет шаг: capture parts (Studio открыта) -> judge parts (Studio закрыта, Ollama запущена) -> capture combos -> judge combos; результат: `character/emotions.json` и лист `renders/calibration/emotions_sheet.jpg`.
+5. Дальше всё делает программа: образ Ани (D5), шорт из события (D6).
 
 ## Этап A: визуал и библиотека клипов (без кода)
 - [x] Собрать MOHS2 и просканировать (`tools/mohs2/scan_mohs2.py`)
@@ -50,7 +53,8 @@
 - [x] D3b: первый клип `idle` снят программой без ручной работы (серия кадров, сборка, проверка шва)
 - [x] D3c: библиотека клипов одной командой `python -m tools.brain.library`: 10 клипов сняты (idle, talk_a, talk_b, think, wave, surprised, nod, shake, shy, greet, clap); `happy` ждёт калибровки эмоций, `point` не найден в каталоге
 - [ ] D3d: качество клипов: плавные переходы между анимациями (pose_snapshot/pose_blend в плагине 0.6.0), автоподбор рамки кадра без обрезки (`tools/brain/autoframe.py`), автопроверка (`tools/clip/clip_qa.py`: перескоки и обрезка); пересъёмка библиотеки
-- [ ] D4: Critic (VLM) и калибровка эмоций, краёв волос, шва цикла; автосъёмка библиотеки клипов
+- [ ] D4: калибровка эмоций лица критиком (VLM): код готов (`tools/brain/calibrate.py`, 4 шага, Studio и Ollama по очереди), ждёт запуска на живой Studio; затем клипы `happy`, `talk_happy`, `sad`, `angry` снимаются `library`
+- [ ] D4b: калибровка взгляда (`character/look.json`) и краёв волос тем же способом
 - [ ] D5: образ Ани параметрами (рабочий вариант B), аудит `audit_card.py`
 - [ ] D6: шорт из одного текстового события (Director -> Executor -> съёмка -> `compose_short.py`)
 - [ ] Выбор LLM и VLM (локально через Ollama или внешний API), проверка Director на реальной модели

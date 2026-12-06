@@ -12,7 +12,7 @@ import os
 
 from tools.bridge import protocol
 from tools.bridge.client import AniClient
-from tools.brain import shoot
+from tools.brain import executor, shoot
 
 ROOT = shoot.ROOT
 LIBRARY_PATH = os.path.join(ROOT, "character", "library.json")
@@ -55,6 +55,12 @@ def run(client, entries, common, only=None, skip_existing=False, lib_root=None, 
         if skip_existing and exists(name, lib_root):
             rows.append((name, "-", "-", "пропущено (уже есть)"))
             continue
+        emo = e.get("emotion")
+        if emo and emo != "neutral":
+            v = executor.load_emotions().get(emo)
+            if not v or all(v.get(k) is None for k in ("eyebrow", "eyes", "mouth")):
+                rows.append((name, "-", "-", f"ждёт калибровки эмоции {emo} (python -m tools.brain.calibrate status)"))
+                continue
         log(f"=== {name} ===")
         try:
             a = shoot.build_parser().parse_args(clip_args(e, common))

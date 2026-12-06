@@ -120,9 +120,12 @@ def handle(st, req):
             st.members[req["path"]] = req["value"]
             return True
         if cmd == "invoke":
-            return None
+            return 16 if req.get("method") == "GetEyesPtnNum" else None
         if cmd == "set_expression":
             c = _char(st, req)
+            for k, n in (("eyebrow", 8), ("eyes", 16), ("mouth", 20)):      # как в игре: число шаблонов ограничено
+                if k in req and req[k] >= n:
+                    raise ValueError(f"шаблон {k} {req[k]} вне диапазона 0..{n - 1}")
             for k in ("eyebrow", "eyes", "mouth"):
                 if k in req:
                     c["expression"][k] = req[k]

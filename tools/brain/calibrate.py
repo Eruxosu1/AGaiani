@@ -1,0 +1,424 @@
+# -*- coding: utf-8 -*-
+"""Калибровка эмоций лица: программа сама узнаёт, какие шаблоны бровей, глаз и рта дают какую эмоцию.
+
+Studio и модель-критик (qwen2.5vl:7b в Ollama) работают по очереди (видеокарта 8 ГБ), поэтому шагов четыре:
+
+    1. (Studio открыта, Main в сцене)  python -m tools.brain.calibrate capture parts
+    2. (Studio закрыта, Ollama запущена) python -m tools.brain.calibrate judge parts
+    3. (Studio открыта)                python -m tools.brain.calibrate capture combos
+    4. (Studio закрыта)                python -m tools.brain.calibrate judge combos        -> character/emotions.json
+    python -m tools.brain.calibrate status      # где остановились и что делать дальше
+
+parts: крупный план лица для каждого шаблона по отдельности (остальное нейтрально); модель оценивает эмоции 0..10.
+combos: лучшие кандидаты складываются в сочетания (брови, глаза, рот), снимаются и оцениваются; побеждает сочетание
+с самой чёткой нужной эмоцией. Всё лежит в renders/calibration/; в конце лист emotions_sheet.jpg для проверки глазами.
+"""
+import argparse
+import base64
+import io
+import itertools
+import json
+import math
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+
+import numpy as np
+from PIL import Image, ImageDraw
+
+from tools.bridge import protocol
+from tools.bridge.client import AniClient, BridgeError
+from tools.brain import autoframe, director, executor, shoot
+
+EMOTIONS = ["happy", "sad", "angry", "surprised", "thinking", "shy"]
+RATE_KEYS = EMOTIONS + ["sleepy", "neutral"]
+PARTS = ("eyebrow", "eyes", "mouth")
+STATE_KEY = {"eyebrow": "eyebrow_ptn", "eyes": "eyes_ptn", "mouth": "mouth_ptn"}
+BG = (190, 190, 190)
+
+PROMPT = """You see a close-up of a 3D female character's face. Rate how strongly the face shows each emotion, from 0 (not at all) to 10 (extremely). Judge only what is visible: eyebrows, eyes and mouth.
+Emotions: happy (smiling, cheerful), sad, angry, surprised (wide eyes, open mouth), thinking (puzzled, pondering), shy (embarrassed, bashful), sleepy (tired, bored), neutral (calm, no emotion).
+Reply with ONE JSON object only, exactly in this form: {"happy":0,"sad":0,"angry":0,"surprised":0,"thinking":0,"shy":0,"sleepy":0,"neutral":0}"""
+
+
+def cal_dir(base=None):
+    return base or os.path.join(shoot.ROOT, "renders", "calibration")
+
+
+def load_json(path, default=None):
+    if not os.path.exists(path):
+        return default
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def save_json(path, data):
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+
+
+# ---------------------------------------------------------------- число шаблонов
+def probe_count(client, char, part, limit):
+    """Сколько шаблонов у части лица: ставим 0, 1, 2 ... пока игра принимает и возвращает то же число."""
+    n = 0
+    for p in range(limit):
+        try:
+            client.set_expression(char, **{part: p})
+        except BridgeError:
+            break
+        if client.get_state(char).get(STATE_KEY[part]) != p:
+            break
+        n = p + 1
+    client.set_expression(char, eyebrow=0, eyes=0, mouth=0)
+    return n
+
+
+def count_patterns(client, char, limits=None):
+    lim = {"eyebrow": 40, "eyes": 60, "mouth": 100, **(limits or {})}
+    counts = {}
+    try:
+        n = client.call("invoke", path=f"chactrl:{char}", method="GetEyesPtnNum")
+        counts["eyes"] = int(n)
+    except (BridgeError, TypeError, ValueError):
+        counts["eyes"] = probe_count(client, char, "eyes", lim["eyes"])
+    for part in ("eyebrow", "mouth"):
+        counts[part] = probe_count(client, char, part, lim[part])
+    return counts
+
+
+def parts_jobs(counts):
+    jobs = [{"id": "base", "eyebrow": 0, "eyes": 0, "mouth": 0}]
+    for part in PARTS:
+        for p in range(1, counts[part]):
+            j = {"id": f"{part}_{p}", "eyebrow": 0, "eyes": 0, "mouth": 0}
+            j[part] = p
+            jobs.append(j)
+    return jobs
+
+
+# ---------------------------------------------------------------- крупный план лица
+def fit_face_camera(client, char, work_dir, size=(270, 480), fill=0.30, head_units=2.1, face_down=0.5):
+    """Камера на лицо: голову находим по верхнему краю силуэта; размер головы берём из масштаба кадра
+    (1 единица мира около 10 см, голова около 2.1 единицы); голова занимает долю fill высоты кадра."""
+    os.makedirs(work_dir, exist_ok=True)
+    cam0 = autoframe.camera_from_state(client.get_state(char)["camera"])
+    J_ref, fov_ref = autoframe.measure_jacobian(client, cam0, work_dir, size)
+    J = autoframe.scale_jacobian(J_ref, fov_ref, cam0["fov"])
+    autoframe.set_cam(client, cam0)
+    probe = os.path.join(work_dir, "face_probe.png")
+    client.render_frame(probe, size[0], size[1], alpha=True, downscale=1)
+    b = autoframe.alpha_bbox(probe)
+    if not b:
+        raise SystemExit("в кадре нет персонажа: загрузите Main")
+    W, H = size
+    head_px = head_units * abs(float(J[1, 1]))
+    if head_px < 4:
+        raise SystemExit("не удалось оценить размер головы по масштабу кадра")
+    alpha = np.asarray(Image.open(probe).convert("RGBA"))[..., 3] > autoframe.ALPHA_THR
+    band = alpha[b[1]: b[1] + max(2, int(head_px))]
+    cols = np.where(band.any(axis=0))[0]
+    cx = (cols[0] + cols[-1]) / 2 if len(cols) else (b[0] + b[2]) / 2
+    fy = b[1] + face_down * head_px
+    dw = np.linalg.solve(J, np.array([W / 2 - cx, H / 2 - fy]))
+    zoom = fill * H / head_px
+    fov = 2 * math.degrees(math.atan(math.tan(math.radians(cam0["fov"]) / 2) / zoom))
+    cam = {**cam0, "target": [cam0["target"][0] + float(dw[0]), cam0["target"][1] + float(dw[1]), cam0["target"][2]],
+           "fov": max(4.0, min(60.0, fov))}
+    return cam, cam0
+
+
+def crop_face(png_path, out_path, side=512):
+    """Центральный квадрат кадра (камера наведена на лицо) на сером фоне, JPEG. Возвращает долю непрозрачных пикселей."""
+    im = Image.open(png_path).convert("RGBA")
+    w, h = im.size
+    s = min(w, h)
+    box = ((w - s) // 2, (h - s) // 2, (w - s) // 2 + s, (h - s) // 2 + s)
+    sq = im.crop(box).resize((side, side), Image.BILINEAR)
+    bg = Image.new("RGBA", (side, side), BG + (255,))
+    bg.alpha_composite(sq)
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    bg.convert("RGB").save(out_path, quality=92)
+    return float((np.asarray(sq)[..., 3] > autoframe.ALPHA_THR).mean())
+
+
+def capture(client, char, jobs, out_dir, frame=(720, 1280), settle=0.4, redo=False, log=print):
+    """Снимает лицо для каждого задания (брови, глаза, рот), возвращает манифест. Камера и моргание восстанавливаются."""
+    os.makedirs(out_dir, exist_ok=True)
+    cam, cam0 = fit_face_camera(client, char, os.path.join(out_dir, "_work"))
+    log(f"Камера на лице: fov {cam['fov']:.1f}, цель {[round(v, 2) for v in cam['target']]}")
+    manifest, low = [], 0
+    try:
+        autoframe.set_cam(client, cam)
+        client.set_blink(char, False)
+        for i, j in enumerate(jobs, 1):
+            f = os.path.join(out_dir, j["id"] + ".jpg")
+            if redo or not os.path.exists(f):
+                client.set_expression(char, eyebrow=j["eyebrow"], eyes=j["eyes"], mouth=j["mouth"])
+                time.sleep(settle)                        # дать шаблонам плавно перейти
+                tmp = os.path.join(out_dir, "_work", "frame.png")
+                client.render_frame(tmp, frame[0], frame[1], alpha=True, downscale=2)
+                covered = crop_face(tmp, f)
+                if covered < 0.25:
+                    low += 1
+            manifest.append({**j, "file": os.path.basename(f)})
+            if i % 10 == 0 or i == len(jobs):
+                log(f"  снято {i} из {len(jobs)}")
+    finally:
+        client.set_expression(char, eyebrow=0, eyes=0, mouth=0)
+        client.set_blink(char, True)
+        autoframe.set_cam(client, cam0)
+    if low > len(jobs) // 2:
+        log("Внимание: на большинстве снимков мало персонажа в кадре (камера на лицо, видимо, наведена неточно): проверьте картинки в " + out_dir)
+    return manifest
+
+
+# ---------------------------------------------------------------- модель-критик
+def parse_scores(text):
+    d = director.extract_json(text)
+    out = {}
+    for k in RATE_KEYS:
+        v = d.get(k, 0)
+        try:
+            out[k] = max(0.0, min(10.0, float(v)))
+        except (TypeError, ValueError):
+            out[k] = 0.0
+    return out
+
+
+def ollama_vision_backend(model="qwen2.5vl:7b", url="http://127.0.0.1:11434/api/generate", timeout=300, cpu=False):
+    """Функция путь_к_картинке -> текст ответа модели. cpu=True: считать на процессоре (когда видеокарту занимает Studio)."""
+    def call(path):
+        with open(path, "rb") as f:
+            img = base64.b64encode(f.read()).decode("ascii")
+        opts = {"temperature": 0}
+        if cpu:
+            opts["num_gpu"] = 0
+        body = json.dumps({"model": model, "prompt": PROMPT, "images": [img], "stream": False, "format": "json",
+                           "options": opts, "keep_alive": "10m"}).encode()
+        req = urllib.request.Request(url, body, {"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8"))["response"]
+    return call
+
+
+def judge(manifest, folder, scores_path, backend, retries=2, log=print):
+    """Оценивает каждую картинку манифеста; результат дописывается в файл (можно прерывать и продолжать)."""
+    scores = load_json(scores_path, {})
+    todo = [m for m in manifest if m["id"] not in scores]
+    for i, m in enumerate(todo, 1):
+        err = None
+        for _ in range(retries + 1):
+            try:
+                scores[m["id"]] = parse_scores(backend(os.path.join(folder, m["file"])))
+                err = None
+                break
+            except director.ScriptError as e:
+                err = str(e)
+        if err:
+            scores[m["id"]] = {k: 0.0 for k in RATE_KEYS}
+            scores[m["id"]]["_error"] = err
+        save_json(scores_path, scores)
+        if i % 5 == 0 or i == len(todo):
+            log(f"  оценено {i} из {len(todo)}")
+    return scores
+
+
+# ---------------------------------------------------------------- выбор сочетаний
+def propose(parts_scores, manifest, emotions=EMOTIONS, topk=3, min_gain=0.5):
+    """По оценкам отдельных шаблонов: для каждой эмоции лучшие кандидаты по каждой части и предварительное сочетание.
+    Шаблон считается полезным, только если оценка нужной эмоции выше, чем у нейтрального лица, хотя бы на min_gain."""
+    base = parts_scores.get("base", {})
+    by_part = {p: [] for p in PARTS}
+    for m in manifest:
+        for p in PARTS:
+            if m["id"].startswith(p + "_"):
+                by_part[p].append((m[p], m["id"]))
+    result = {}
+    for e in emotions:
+        gain0 = base.get(e, 0.0)
+        cand, prov = {}, {}
+        for p in PARTS:
+            ranked = sorted(((parts_scores.get(i, {}).get(e, 0.0), ptn) for ptn, i in by_part[p]), reverse=True)
+            good = [(s, ptn) for s, ptn in ranked if s >= gain0 + min_gain][:topk]
+            cand[p] = [0] + [ptn for _, ptn in good]
+            prov[p] = good[0][1] if good else 0
+        result[e] = {"candidates": cand, "provisional": prov}
+    return result
+
+
+def combo_id(t):
+    return f"c_{t[0]}_{t[1]}_{t[2]}"
+
+
+def combo_jobs(proposal, max_per_emotion=27):
+    seen, jobs = set(), []
+    for e, p in proposal.items():
+        c = p["candidates"]
+        triples = list(itertools.product(c["eyebrow"], c["eyes"], c["mouth"]))[:max_per_emotion]
+        prov = (p["provisional"]["eyebrow"], p["provisional"]["eyes"], p["provisional"]["mouth"])
+        if prov not in triples:
+            triples.insert(0, prov)
+        for t in triples:
+            if t not in seen:
+                seen.add(t)
+                jobs.append({"id": combo_id(t), "eyebrow": t[0], "eyes": t[1], "mouth": t[2]})
+    return jobs
+
+
+def finalize(proposal, combo_scores, previous=None, min_margin=1.0):
+    """Для каждой эмоции выбирает сочетание с наибольшим отрывом нужной оценки от остальных (нейтральное и сонное считаются тоже)."""
+    out = {}
+    for e, p in proposal.items():
+        c = p["candidates"]
+        best = None
+        for t in itertools.product(c["eyebrow"], c["eyes"], c["mouth"]):
+            s = combo_scores.get(combo_id(t))
+            if not s or "_error" in s:
+                continue
+            margin = s.get(e, 0.0) - max(v for k, v in s.items() if k != e and not k.startswith("_"))
+            if best is None or margin > best[0]:
+                best = (margin, t, s.get(e, 0.0))
+        if best is None:
+            pr = p["provisional"]
+            out[e] = {"eyebrow": pr["eyebrow"], "eyes": pr["eyes"], "mouth": pr["mouth"], "score": None, "margin": None, "confidence": "low"}
+            continue
+        margin, t, score = best
+        out[e] = {"eyebrow": t[0], "eyes": t[1], "mouth": t[2], "score": round(score, 1), "margin": round(margin, 1),
+                  "confidence": "ok" if margin >= min_margin else "low"}
+    return out
+
+
+def write_emotions(result, path=None):
+    path = path or executor.EMOTIONS_PATH
+    d = load_json(path, {})
+    d["_status"] = "neutral 0/0/0 подтверждено; остальные подобраны tools/brain/calibrate.py (модель qwen2.5vl оценила крупные планы); confidence low: проверьте по renders/calibration/emotions_sheet.jpg"
+    for e, v in result.items():
+        d[e] = {"eyebrow": v["eyebrow"], "eyes": v["eyes"], "mouth": v["mouth"],
+                "confidence": v["confidence"], "score": v["score"], "margin": v["margin"]}
+    save_json(path, d)
+
+
+def emotions_sheet(result, combo_manifest, folder, out_path, base_file=None):
+    files = {m["id"]: m["file"] for m in combo_manifest}
+    tiles = [("neutral 0/0/0", base_file)] if base_file else []
+    for e, v in result.items():
+        f = files.get(combo_id((v["eyebrow"], v["eyes"], v["mouth"])))
+        tiles.append((f"{e} {v['eyebrow']}/{v['eyes']}/{v['mouth']} {v['confidence']}", f))
+    side = 256
+    sheet = Image.new("RGB", (side * max(1, len(tiles)), side + 16), (235, 235, 235))
+    d = ImageDraw.Draw(sheet)
+    for k, (label, f) in enumerate(tiles):
+        d.text((k * side + 4, 2), label, fill=(0, 0, 0))
+        if f and os.path.exists(os.path.join(folder, f)):
+            sheet.paste(Image.open(os.path.join(folder, f)).convert("RGB").resize((side, side)), (k * side, 16))
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    sheet.save(out_path, quality=90) if out_path.lower().endswith((".jpg", ".jpeg")) else sheet.save(out_path)
+    return out_path
+
+
+# ---------------------------------------------------------------- команды
+def stage_paths(stage, base=None):
+    b = cal_dir(base)
+    return {"dir": os.path.join(b, stage), "manifest": os.path.join(b, f"{stage}_manifest.json"),
+            "scores": os.path.join(b, f"{stage}_scores.json"), "base": b}
+
+
+def cmd_capture(stage, client, char=None, base=None, redo=False, log=print):
+    sp = stage_paths(stage, base)
+    chars = client.list_chars()
+    if not chars:
+        raise SystemExit("В сцене Studio нет персонажей: загрузите Main.")
+    char = char if char is not None else chars[0]["key"]
+    anims = executor.load_anims()
+    idle = executor.resolve_clip(anims, "idle")["anim"]
+    client.set_anim(char, *idle)                       # стабильная поза ожидания
+    time.sleep(0.7)
+    if stage == "parts":
+        counts = count_patterns(client, char)
+        log(f"Шаблонов: брови {counts['eyebrow']}, глаза {counts['eyes']}, рот {counts['mouth']}")
+        if min(counts.values()) < 1:
+            raise SystemExit("не удалось определить число шаблонов")
+        save_json(os.path.join(sp["base"], "counts.json"), counts)
+        jobs = parts_jobs(counts)
+    else:
+        parts_scores = load_json(stage_paths("parts", base)["scores"])
+        manifest = load_json(stage_paths("parts", base)["manifest"])
+        if not parts_scores or not manifest:
+            raise SystemExit("сначала выполните шаги parts (capture и judge)")
+        proposal = propose(parts_scores, manifest)
+        save_json(os.path.join(sp["base"], "proposal.json"), proposal)
+        jobs = combo_jobs(proposal)
+        jobs.insert(0, {"id": "base", "eyebrow": 0, "eyes": 0, "mouth": 0})
+        log(f"Сочетаний для проверки: {len(jobs)}")
+    manifest = capture(client, char, jobs, sp["dir"], redo=redo, log=log)
+    save_json(sp["manifest"], manifest)
+    nxt = "judge parts" if stage == "parts" else "judge combos"
+    log(f"\nГотово: {sp['dir']}. Теперь закройте Studio, запустите Ollama и выполните:\n  python -m tools.brain.calibrate {nxt}")
+    return manifest
+
+
+def cmd_judge(stage, backend, base=None, log=print, emotions_path=None):
+    sp = stage_paths(stage, base)
+    manifest = load_json(sp["manifest"])
+    if not manifest:
+        raise SystemExit(f"нет {sp['manifest']}: сначала capture {stage}")
+    scores = judge(manifest, sp["dir"], sp["scores"], backend, log=log)
+    if stage == "parts":
+        log("\nГотово. Откройте Studio с Main и выполните:\n  python -m tools.brain.calibrate capture combos")
+        return scores
+    proposal = load_json(os.path.join(sp["base"], "proposal.json"))
+    result = finalize(proposal, scores)
+    write_emotions(result, emotions_path)
+    base_file = next((m["file"] for m in manifest if m["id"] == "base"), None)
+    sheet = emotions_sheet(result, manifest, sp["dir"], os.path.join(sp["base"], "emotions_sheet.jpg"), base_file)
+    log("\nЭмоции записаны в character/emotions.json:")
+    for e, v in result.items():
+        log(f"  {e}: брови {v['eyebrow']}, глаза {v['eyes']}, рот {v['mouth']}  (оценка {v['score']}, отрыв {v['margin']}, {v['confidence']})")
+    log(f"Лист для проверки глазами (пришлите его): {sheet}")
+    return result
+
+
+def cmd_status(base=None, log=print):
+    b = cal_dir(base)
+    steps = [("parts_manifest.json", "capture parts"), ("parts_scores.json", "judge parts"),
+             ("combos_manifest.json", "capture combos"), ("combos_scores.json", "judge combos")]
+    for fname, name in steps:
+        ok = os.path.exists(os.path.join(b, fname))
+        log(f"{'[x]' if ok else '[ ]'} {name}")
+        if not ok:
+            where = "Studio открыта" if name.startswith("capture") else "Studio закрыта, Ollama запущена"
+            log(f"Дальше: python -m tools.brain.calibrate {name}   ({where})")
+            return name
+    log("Калибровка завершена: character/emotions.json и renders/calibration/emotions_sheet.jpg")
+    return None
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Калибровка эмоций лица Ани", formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
+    ap.add_argument("action", choices=["capture", "judge", "status"])
+    ap.add_argument("stage", nargs="?", choices=["parts", "combos"])
+    ap.add_argument("--model", default="qwen2.5vl:7b")
+    ap.add_argument("--cpu", action="store_true", help="модель считает на процессоре (можно при открытой Studio, но медленно)")
+    ap.add_argument("--redo", action="store_true", help="переснять уже снятые картинки")
+    ap.add_argument("--char", type=int)
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=protocol.PORT)
+    a = ap.parse_args(argv)
+    if a.action == "status":
+        return cmd_status()
+    if not a.stage:
+        ap.error("нужен этап: parts или combos")
+    if a.action == "capture":
+        with AniClient(a.host, a.port, timeout=90) as c:
+            return cmd_capture(a.stage, c, a.char, redo=a.redo)
+    try:
+        return cmd_judge(a.stage, ollama_vision_backend(a.model, cpu=a.cpu))
+    except urllib.error.URLError as e:
+        raise SystemExit(f"Ollama недоступна ({e.reason}): запустите Ollama и проверьте, что есть модель {a.model} (ollama list)")
+
+
+if __name__ == "__main__":
+    main()
