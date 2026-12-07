@@ -210,3 +210,28 @@ def test_pose_commands_validation_and_mock(server):
     assert protocol.validate("pose_blend", {"char": 0, "frames": 0})
     with AniClient(port=server.port) as c:
         assert c.pose_snapshot(0) is True and c.pose_blend(0, 5) is True
+
+
+def test_connect_to_closed_port_gives_friendly_error():
+    import socket
+    from tools.bridge.client import StudioNotRunning
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()                                              # порт свободен: никто не слушает
+    with pytest.raises(StudioNotRunning) as ei:
+        AniClient(port=port, timeout=2).connect()
+    msg = str(ei.value)
+    assert "Start-MO.bat" in msg and "AniBridge" in msg and str(port) in msg
+    assert isinstance(ei.value, BridgeError)               # существующие обработчики BridgeError продолжают работать
+
+
+def test_excepthook_prints_only_the_message_for_studio_not_running(capsys):
+    import sys
+    from tools.bridge.client import StudioNotRunning
+    try:
+        raise StudioNotRunning("Studio не отвечает: проверьте")
+    except StudioNotRunning:
+        sys.excepthook(*sys.exc_info())
+    err = capsys.readouterr().err
+    assert "Studio не отвечает" in err and "Traceback" not in err

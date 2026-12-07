@@ -19,6 +19,8 @@ class _State:
         self.camera = {"target": [0, 10, 0], "angle": [15, 180, 0], "distance": 25.0, "fov": 23.0}
         self.members = {}
         self.frames = 0
+        self.limits = {"eyebrow": 8, "eyes": 16, "mouth": 20}
+        self.clamp = False            # True: как у настоящей игры, любые номера принимаются, а лицо повторяет последний шаблон
         self.seq = {"running": False, "done": 0, "total": 0, "error": None, "out_dir": None, "seconds": 0.0}
         self.history = []
         self.lock = threading.RLock()
@@ -51,7 +53,13 @@ def _render_rect(st, w, h, width_units):
     x0, y0 = px(width_units / 2, 14.5)
     x1, y1 = px(-width_units / 2, 2.0)
     im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    ImageDraw.Draw(im).rectangle([x0, y0, x1, y1], fill=(200, 120, 120, 255))
+    d = ImageDraw.Draw(im)
+    d.rectangle([x0, y0, x1, y1], fill=(200, 120, 120, 255))
+    e = dict(st.chars[0]["expression"]) if 0 in st.chars else {"eyes": 0, "mouth": 0}
+    if st.clamp:
+        e = {k: min(v, st.limits[k] - 1) for k, v in e.items()}
+    g = 30 + 10 * e["eyes"] + 3 * e["mouth"]                       # «лицо»: яркость зависит от глаз и рта; брови не видны (чёлка)
+    d.rectangle([x0, y0, x1, y0 + 0.35 * (y1 - y0)], fill=(g, g, g, 255))      # «голова»: верхняя часть силуэта, габариты не меняются
     return im
 
 
@@ -123,8 +131,8 @@ def handle(st, req):
             return 16 if req.get("method") == "GetEyesPtnNum" else None
         if cmd == "set_expression":
             c = _char(st, req)
-            for k, n in (("eyebrow", 8), ("eyes", 16), ("mouth", 20)):      # как в игре: число шаблонов ограничено
-                if k in req and req[k] >= n:
+            for k, n in st.limits.items():
+                if k in req and req[k] >= n and not st.clamp:
                     raise ValueError(f"шаблон {k} {req[k]} вне диапазона 0..{n - 1}")
             for k in ("eyebrow", "eyes", "mouth"):
                 if k in req:

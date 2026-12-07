@@ -10,6 +10,7 @@
 import json
 import os
 import socket
+import sys
 import time
 
 from tools.bridge import protocol
@@ -17,6 +18,33 @@ from tools.bridge import protocol
 
 class BridgeError(RuntimeError):
     pass
+
+
+class StudioNotRunning(BridgeError):
+    """Плагин AniBridge не отвечает: Studio не запущена, не загрузилась или плагин выключен."""
+
+
+HELP_NOT_RUNNING = (
+    "Studio не отвечает на {host}:{port}. Проверьте по порядку:\n"
+    "  1. Studio запущена через Start-MO.bat (в Mod Organizer, StudioNEOV2 -> Run), а не напрямую, и уже полностью загрузилась.\n"
+    "  2. В ней загружена сцена с Main.\n"
+    "  3. В Mod Organizer включён мод [plugs]AniBridge (F5, галочка слева).\n"
+    "  4. В логе BepInEx есть строка про AniBridge и 127.0.0.1:{port}.\n"
+    "Быстрая проверка: python -c \"from tools.bridge.client import AniClient; print(AniClient().connect().ping())\"\n"
+    "(исходная ошибка: {err})"
+)
+
+
+def _friendly_hook(prev):
+    def hook(tp, val, tb):
+        if issubclass(tp, StudioNotRunning):                 # в консоли только понятный текст, без трассировки
+            print("\n" + str(val), file=sys.stderr)
+            return
+        prev(tp, val, tb)
+    return hook
+
+
+sys.excepthook = _friendly_hook(sys.excepthook)
 
 
 class AniClient:
@@ -28,7 +56,10 @@ class AniClient:
         self._id = 0
 
     def connect(self):
-        self._sock = socket.create_connection((self.host, self.port), timeout=self.timeout)
+        try:
+            self._sock = socket.create_connection((self.host, self.port), timeout=self.timeout)
+        except OSError as e:                                 # отказ в соединении, таймаут и т. п.
+            raise StudioNotRunning(HELP_NOT_RUNNING.format(host=self.host, port=self.port, err=e)) from None
         self._file = self._sock.makefile("rwb")
         return self
 

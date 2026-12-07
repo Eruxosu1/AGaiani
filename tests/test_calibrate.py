@@ -139,9 +139,10 @@ def test_crop_face_returns_centered_square_on_gray(tmp_path):
     arr = np.zeros((1280, 720, 4), np.uint8)
     arr[400:900, 200:520] = (200, 120, 120, 255)
     Image.fromarray(arr).save(tmp_path / "f.png")
-    covered = cal.crop_face(str(tmp_path / "f.png"), str(tmp_path / "o.jpg"), side=256)
+    covered = cal.crop_face(str(tmp_path / "f.png"), str(tmp_path / "o.jpg"), side=256, zoom=1.0)
     im = Image.open(tmp_path / "o.jpg")
     assert im.size == (256, 256) and 0.2 < covered < 0.6
+    assert cal.crop_face(str(tmp_path / "f.png"), str(tmp_path / "o2.jpg"), side=256, zoom=1.5) > covered      # приближение: лицо крупнее
     assert abs(im.getpixel((2, 2))[0] - 190) < 6                       # прозрачность заменена серым фоном
 
 
@@ -158,29 +159,54 @@ def test_capture_stage_parts_end_to_end_on_mock(srv, tmp_path):
     with AniClient(port=srv.port) as c:
         man = cal.cmd_capture("parts", c, base=str(tmp_path), log=lines.append)
     ids = [m["id"] for m in man]
-    assert ids[0] == "base" and len(ids) == 1 + 7 + 15 + 19            # брови 8, глаза 16, рот 20 без нулевых
+    assert ids[0] == "base" and len(ids) == 1 + 15 + 19              # брови не видны («чёлка»): их нет; глаза 16, рот 20 без нулевых
+    assert not any(i.startswith("eyebrow") for i in ids)
+    info = json.load(open(tmp_path / "counts.json", encoding="utf-8"))
+    assert info["eyebrow"]["visible"] is False and info["eyes"]["visible"] and info["mouth"]["count"] == 20
     assert all(os.path.exists(tmp_path / "parts" / m["file"]) for m in man)
-    assert srv.state.chars[0]["blink"] is True                          # моргание возвращено
+    assert any("НЕ ВИДЕН" in l for l in lines)
+    speeds = [r["value"] for r in srv.state.history if r["cmd"] == "set_member" and r["path"].endswith("animator.speed")]
+    assert speeds == [0.0, 1.0]                                        # анимация заморожена на время съёмки и возвращена
+    assert srv.state.chars[0]["blink"] is True
     assert srv.state.chars[0]["expression"] == {"eyebrow": 0, "eyes": 0, "mouth": 0}
     assert cal.cmd_status(str(tmp_path), log=lambda *a: None) == "judge parts"
 
 
+def test_capture_parts_finds_the_end_when_game_repeats_last_pattern(srv, tmp_path):
+    """Как у настоящей игры: любой номер принимается и читается обратно, но лицо повторяет последний шаблон. Конец ищется по картинкам."""
+    srv.state.clamp = True
+    with AniClient(port=srv.port) as c:
+        man = cal.cmd_capture("parts", c, base=str(tmp_path), log=lambda *a: None)
+    info = json.load(open(tmp_path / "counts.json", encoding="utf-8"))
+    assert info["eyes"]["count"] == 16 and info["mouth"]["count"] == 20      # а не пределы подсчёта (60 и 120)
+    ids = [m["id"] for m in man]
+    assert "mouth_19" in ids and "mouth_20" not in ids and "eyes_15" in ids and "eyes_16" not in ids
+
+
+def test_capture_parts_uses_few_renders_when_part_invisible(srv, tmp_path):
+    with AniClient(port=srv.port) as c:
+        cal.cmd_capture("parts", c, base=str(tmp_path), log=lambda *a: None)
+    shot = [r for r in srv.state.history if r["cmd"] == "render_frame" and "frame.png" in r["path"]]
+    assert len(shot) < 1 + 4 + 15 + 20 + 10                            # у бровей хвост из трёх повторов, а не 60 снимков
+
+
 def test_full_calibration_flow_on_mock_with_fake_critic(srv, tmp_path):
     """capture parts -> judge parts -> capture combos -> judge combos -> emotions.json.
-    Подставной критик: рот 3 = улыбка, брови 2 = злость; сочетания с ними оцениваются соответственно."""
+    Подставной критик: рот 3 = улыбка, глаза 2 = злость; путаница (и то и другое) оценивается хуже чистых вариантов."""
     def critic(path):
         name = os.path.basename(path)
         d = {k: 0 for k in cal.RATE_KEYS}
         d["neutral"] = 5
-        if name in ("mouth_3.jpg", "c_0_0_3.jpg", "c_0_0_3.jpg"):
+        if name in ("mouth_3.jpg", "c_0_0_3.jpg"):
             d.update(happy=8, neutral=1)
-        if name in ("eyebrow_2.jpg", "c_2_0_0.jpg"):
+        if name in ("eyes_2.jpg", "c_0_2_0.jpg"):
             d.update(angry=8, neutral=1)
-        if name == "c_2_0_3.jpg":                           # и улыбка, и злость: путаница, хуже чистых вариантов
+        if name == "c_0_2_3.jpg":
             d.update(happy=4, angry=4, neutral=1)
         return json.dumps(d)
     out = tmp_path / "emotions.json"
-    out.write_text(json.dumps({"neutral": {"eyebrow": 0, "eyes": 0, "mouth": 0}}), encoding="utf-8")
+    out.write_text(json.dumps({"neutral": {"eyebrow": 0, "eyes": 0, "mouth": 0},
+                               "sad": {"eyebrow": 5, "eyes": 5, "mouth": 5}}), encoding="utf-8")      # старый мусор должен исчезнуть
     quiet = lambda *a: None
     with AniClient(port=srv.port) as c:
         cal.cmd_capture("parts", c, base=str(tmp_path), log=quiet)
@@ -189,11 +215,40 @@ def test_full_calibration_flow_on_mock_with_fake_critic(srv, tmp_path):
         assert cal.cmd_status(str(tmp_path), log=quiet) == "capture combos"
         man = cal.cmd_capture("combos", c, base=str(tmp_path), log=quiet)
     assert man[0]["id"] == "base" and any(m["id"] == "c_0_0_3" for m in man)
+    assert not any(m["id"].startswith("c_") and m["id"].split("_")[1] != "0" for m in man)     # брови не комбинируются: их не видно
     result = cal.cmd_judge("combos", critic, base=str(tmp_path), log=quiet, emotions_path=str(out))
     assert (result["happy"]["eyebrow"], result["happy"]["eyes"], result["happy"]["mouth"]) == (0, 0, 3)
-    assert (result["angry"]["eyebrow"], result["angry"]["eyes"], result["angry"]["mouth"]) == (2, 0, 0)
-    assert result["happy"]["confidence"] == "ok" and result["sad"]["confidence"] == "low"       # грусть критик нигде не увидел
+    assert (result["angry"]["eyebrow"], result["angry"]["eyes"], result["angry"]["mouth"]) == (0, 2, 0)
+    assert result["happy"]["confidence"] == "ok" and result["sad"]["confidence"] == "low"
     emo = executor.load_emotions(str(out))
     assert emo["neutral"] == {"eyebrow": 0, "eyes": 0, "mouth": 0} and emo["happy"]["mouth"] == 3
+    assert emo["sad"] == {"eyebrow": None, "eyes": None, "mouth": None}     # неуверенное не записывается, старое стёрто
     assert (tmp_path / "emotions_sheet.jpg").exists()
     assert cal.cmd_status(str(tmp_path), log=quiet) is None
+
+
+def test_write_emotions_accept_low_flag(tmp_path):
+    p = tmp_path / "e.json"
+    p.write_text(json.dumps({"neutral": {"eyebrow": 0, "eyes": 0, "mouth": 0}}), encoding="utf-8")
+    res = {"happy": {"eyebrow": 0, "eyes": 1, "mouth": 2, "confidence": "low", "score": 4.0, "margin": 1.0}}
+    cal.write_emotions(res, str(p))
+    assert executor.load_emotions(str(p))["happy"] == {"eyebrow": None, "eyes": None, "mouth": None}
+    cal.write_emotions(res, str(p), accept_low=True)
+    assert executor.load_emotions(str(p))["happy"]["eyes"] == 1
+
+
+def test_propose_ignores_invisible_parts():
+    jobs = cal.parts_jobs({"eyebrow": 3, "eyes": 3, "mouth": 3})
+    scores = _scores(jobs, {"eyebrow_1": {"angry": 9}, "eyes_1": {"angry": 6}})
+    prop = cal.propose(scores, jobs, emotions=["angry"], parts=("eyes", "mouth"))
+    assert prop["angry"]["provisional"] == {"eyebrow": 0, "eyes": 1, "mouth": 0}         # брови 1 (9 баллов) проигнорированы
+
+
+def test_reset_clears_all_but_neutral(tmp_path):
+    p = tmp_path / "e.json"
+    p.write_text(json.dumps({"_status": "x", "neutral": {"eyebrow": 0, "eyes": 0, "mouth": 0},
+                             "happy": {"eyebrow": 0, "eyes": 0, "mouth": 18}, "sad": {"eyebrow": 0, "eyes": 12, "mouth": 90}}), encoding="utf-8")
+    cal.cmd_reset(str(p), log=lambda *a: None)
+    emo = executor.load_emotions(str(p))
+    assert emo["neutral"] == {"eyebrow": 0, "eyes": 0, "mouth": 0}
+    assert emo["happy"] == {"eyebrow": None, "eyes": None, "mouth": None} and emo["sad"]["eyes"] is None
