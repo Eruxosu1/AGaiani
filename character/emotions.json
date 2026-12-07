@@ -1,5 +1,5 @@
 {
- "_status": "neutral 0/0/0 подтверждено; остальные подобраны tools/brain/calibrate.py (модель qwen2.5vl оценила крупные планы); confidence low: проверьте по renders/calibration/emotions_sheet.jpg",
+ "_status": "neutral 0/0/0 подтверждено; остальные подобраны tools/brain/calibrate.py (qwen2.5vl оценил крупные планы); null: надёжного выражения не найдено; проверьте renders/calibration/emotions_sheet.jpg",
  "_format": "eyebrow/eyes/mouth: номера шаблонов лица в HS2; null = не задано",
  "neutral": {
   "eyebrow": 0,
