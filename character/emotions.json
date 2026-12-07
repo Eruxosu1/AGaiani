@@ -7,51 +7,33 @@
   "mouth": 0
  },
  "happy": {
-  "eyebrow": 0,
-  "eyes": 0,
-  "mouth": 18,
-  "confidence": "ok",
-  "score": 10.0,
-  "margin": 10.0
+  "eyebrow": null,
+  "eyes": null,
+  "mouth": null
  },
  "surprised": {
-  "eyebrow": 0,
-  "eyes": 0,
-  "mouth": 10,
-  "confidence": "ok",
-  "score": 9.0,
-  "margin": 8.0
+  "eyebrow": null,
+  "eyes": null,
+  "mouth": null
  },
  "thinking": {
-  "eyebrow": 0,
-  "eyes": 0,
-  "mouth": 0,
-  "confidence": "low",
-  "score": 0.0,
-  "margin": -9.0
+  "eyebrow": null,
+  "eyes": null,
+  "mouth": null
  },
  "sad": {
-  "eyebrow": 0,
-  "eyes": 12,
-  "mouth": 90,
-  "confidence": "low",
-  "score": 1.0,
-  "margin": -8.0
+  "eyebrow": null,
+  "eyes": null,
+  "mouth": null
  },
  "angry": {
-  "eyebrow": 0,
-  "eyes": 0,
-  "mouth": 0,
-  "confidence": "low",
-  "score": 0.0,
-  "margin": -9.0
+  "eyebrow": null,
+  "eyes": null,
+  "mouth": null
  },
  "shy": {
-  "eyebrow": 0,
-  "eyes": 0,
-  "mouth": 0,
-  "confidence": "low",
-  "score": 0.0,
-  "margin": -9.0
+  "eyebrow": null,
+  "eyes": null,
+  "mouth": null
  }
 }
