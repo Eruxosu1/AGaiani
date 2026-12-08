@@ -21,6 +21,7 @@ class _State:
         self.frames = 0
         self.limits = {"eyebrow": 8, "eyes": 16, "mouth": 20}
         self.face_ok = None           # None: лицо реагирует всегда; иначе набор режимов вида 'idle_rt', 'initial_step' (как в настоящей игре: не во всех режимах)
+        self.sway = False             # True: в ожидании в реальном времени кадры различаются (голова качается)
         self.clamp = False            # True: как у настоящей игры, любые номера принимаются, а лицо повторяет последний шаблон
         self.seq = {"running": False, "done": 0, "total": 0, "error": None, "out_dir": None, "seconds": 0.0}
         self.history = []
@@ -63,8 +64,13 @@ def _render_rect(st, w, h, width_units, kind="rt"):
         pose = "initial" if st.chars[0]["anim"] == [0, 0, 0] else "idle"
         if f"{pose}_{kind}" not in st.face_ok:
             e = {"eyebrow": 0, "eyes": 0, "mouth": 0}
-    g = 30 + 10 * e["eyes"] + 3 * e["mouth"]                       # «лицо»: яркость зависит от глаз и рта; брови не видны (чёлка)
-    d.rectangle([x0, y0, x1, y0 + 0.35 * (y1 - y0)], fill=(g, g, g, 255))      # «голова»: верхняя часть силуэта, габариты не меняются
+    pose_now = "initial" if (0 in st.chars and st.chars[0]["anim"] == [0, 0, 0]) else "idle"
+    jitter = 14 * (st.frames % 3) if (st.sway and kind == "rt" and pose_now == "idle") else 0
+    g = 20 + 9 * e["eyes"] + jitter                                          # «лицо»: яркость головы зависит от глаз, нижней части («рот») от рта; брови не видны (чёлка)
+    gm = 20 + 11 * e["mouth"]
+    hy = y0 + 0.35 * (y1 - y0)
+    d.rectangle([x0, y0, x1, hy], fill=(g, g, g, 255))      # «голова»: верхняя часть силуэта, габариты не меняются
+    d.rectangle([x0 + 0.3 * (x1 - x0), y0 + 0.25 * (hy - y0), x0 + 0.7 * (x1 - x0), y0 + 0.5 * (hy - y0)], fill=(gm, gm, gm, 255))
     return im
 
 

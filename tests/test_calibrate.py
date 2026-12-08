@@ -328,3 +328,20 @@ def test_capture_uses_the_chosen_step_mode(srv, tmp_path):
 
 def test_default_mode_without_diagnose_is_the_one_that_worked_first():
     assert cal.load_mode("/nonexistent-dir")["mode"] == "idle_rt"
+
+
+def test_face_delta_sees_a_small_change_that_the_mean_difference_misses():
+    """Язык на живой Studio занимал около 4 % кадра: средняя разница была 0.95 при пороге 1.5, и лицо считалось неподвижным."""
+    a = np.full((128, 128), 120.0, dtype=np.float32)
+    b = a.copy()
+    b[40:48, 50:80] += 60                                               # небольшая область (около 1.5 % кадра)
+    assert float(np.abs(a - b).mean()) < 1.5
+    assert cal.face_delta(a, b) > 1.0 and cal.face_delta(a, a + 2) == 0.0       # шум яркости не считается
+
+
+def test_diagnose_prefers_the_quiet_simple_mode_when_several_work(srv, tmp_path):
+    srv.state.face_ok = {"idle_rt", "initial_rt", "idle_step", "initial_step"}
+    srv.state.sway = True                                               # в ожидании в реальном времени голова качается
+    with AniClient(port=srv.port) as c:
+        res = cal.cmd_diagnose(c, base=str(tmp_path), log=lambda *a: None)
+    assert res["mode"] == "static_rt"                                   # idle_rt качается (шум), static_rt быстрее шаговых

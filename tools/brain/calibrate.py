@@ -104,8 +104,14 @@ def parts_jobs(counts):
 
 
 # ---------------------------------------------------------------- снимок лица
-def gray_small(path, size=96):
+def gray_small(path, size=128):
     return np.asarray(Image.open(path).convert("L").resize((size, size), Image.BILINEAR)).astype(np.float32)
+
+
+def face_delta(a, b, level=8):
+    """Насколько два снимка лица различаются: доля пикселей (в процентах), яркость которых изменилась больше чем на level.
+    Средняя разница по кадру не годится: язык или смена глаз занимают несколько процентов кадра и тонут в среднем (проверено на живой Studio)."""
+    return float(100.0 * (np.abs(a - b) > level).mean())
 
 
 def shoot_face(client, char, expr, out_file, work_dir, frame=(720, 1280), settle=0.4):
@@ -233,7 +239,8 @@ def _zero():
 def diagnose(client, char, out_dir, base=None, modes=None, frame=(720, 1280), settle=0.4, log=print):
     """Пробует каждый режим съёмки на заведомо сильных выражениях. Для режима: шум (два снимка нейтрального лица подряд),
     сигнал (наибольшее отличие сильного выражения от нейтрального), совпало ли выражение при чтении обратно из игры.
-    Режим годен, если сигнал не меньше max(1.5, 3 шума). Выбирается годный с лучшим отношением сигнала к шуму; запись в mode.json."""
+    Отличие снимков: доля изменившихся пикселей в процентах (face_delta). Режим годен, если сигнал не меньше max(0.5, 3 шума).
+    Из годных с малым шумом предпочитается самый простой (реальное время без шага: быстрее); иначе лучшее отношение сигнала к шуму; запись в mode.json."""
     anims = executor.load_anims()
     work = os.path.join(out_dir, "_work")
     os.makedirs(work, exist_ok=True)
@@ -253,7 +260,7 @@ def diagnose(client, char, out_dir, base=None, modes=None, frame=(720, 1280), se
                 bf_a, bf_b = os.path.join(out_dir, f"{name}_base.jpg"), os.path.join(out_dir, f"{name}_base2.jpg")
                 _, ga = sh.shoot(_zero(), bf_a)
                 _, gb = sh.shoot(_zero(), bf_b)
-                noise = float(np.abs(ga - gb).mean())
+                noise = face_delta(ga, gb)
                 best, best_f, applied, tried = 0.0, None, 0, 0
                 for k, part in enumerate(PROBE_EXPRS):
                     expr = {**_zero(), **part}
@@ -265,17 +272,17 @@ def diagnose(client, char, out_dir, base=None, modes=None, frame=(720, 1280), se
                         continue
                     tried += 1
                     applied += all(st.get(STATE_KEY[p]) == v for p, v in part.items())
-                    d = float(np.abs(g - ga).mean())
+                    d = face_delta(g, ga)
                     if d > best:
                         best, best_f = d, f
             except (BridgeError, SystemExit) as e:
                 log(f"  режим не удался: {e}")
                 rows.append({"mode": name, "usable": False, "error": str(e)})
                 continue
-            usable = best >= max(1.5, 3 * noise)
+            usable = best >= max(0.5, 3 * noise)
             rows.append({"mode": name, "noise": round(noise, 2), "signal": round(best, 2), "applied": f"{applied}/{tried}",
                          "usable": usable, "score": round(best / (noise + 0.3), 2), "base": bf_a, "best": best_f})
-            log(f"  шум {noise:.2f}, сигнал {best:.2f}, выражение принято игрой {applied} из {tried}: {'ГОДЕН' if usable else 'лицо не реагирует'}")
+            log(f"  шум {noise:.2f} %, сигнал {best:.2f} % изменившихся пикселей, выражение принято игрой {applied} из {tried}: {'ГОДЕН' if usable else 'лицо не реагирует'}")
     finally:
         _restore(client, char, cam0)
         try:
@@ -295,21 +302,24 @@ def diagnose(client, char, out_dir, base=None, modes=None, frame=(720, 1280), se
         save_to = os.path.join(cal_dir(base), "diagnose_sheet.jpg")
         sheet.save(save_to, quality=88)
         log(f"\nЛист (слева нейтральное лицо, справа самое сильное выражение; пришлите его): {save_to}")
-    good = sorted([r for r in rows if r.get("usable")], key=lambda r: -r["score"])
+    order = list(MODES)
+    good = [r for r in rows if r.get("usable")]
+    quiet = [r for r in good if r["noise"] <= 0.3]
+    good = sorted(quiet, key=lambda r: order.index(r["mode"])) if quiet else sorted(good, key=lambda r: -r["score"])
     save_json(os.path.join(cal_dir(base), "diagnose.json"), rows)
     if not good:
         log("\nНи один режим не заставил лицо реагировать. Пришлите diagnose_sheet.jpg и вывод: следующим шагом будет другой способ (плагин).")
         return None
     top = good[0]
     choice = {"mode": top["mode"], "noise": top["noise"], "signal": top["signal"],
-              "dup_thr": round(max(0.5, 2 * top["noise"]), 2), "vis_thr": round(max(1.5, 3 * top["noise"]), 2)}
+              "dup_thr": round(max(0.15, 2 * top["noise"]), 2), "vis_thr": round(max(0.5, 3 * top["noise"]), 2)}
     save_json(mode_path(base), choice)
-    log(f"\nВыбран режим {top['mode']} (шум {top['noise']}, сигнал {top['signal']}). Записано: {mode_path(base)}")
+    log(f"\nВыбран режим {top['mode']} (шум {top['noise']} %, сигнал {top['signal']} %). Записано: {mode_path(base)}")
     log("Дальше: python -m tools.brain.calibrate capture parts --redo")
     return choice
 
 
-def capture_parts(client, char, out_dir, limits=None, frame=(720, 1280), settle=0.4, dup_thr=0.5, dup_run=3, vis_thr=1.5,
+def capture_parts(client, char, out_dir, limits=None, frame=(720, 1280), settle=0.4, dup_thr=0.15, dup_run=3, vis_thr=0.5,
                   redo=False, log=print, shooter=None):
     """Снимает по одному шаблону каждой части лица (остальное нейтрально). Анимация заморожена. Конец списка находится по картинкам:
     три подряд снимка, неотличимых от уже снятых той же части, значит шаблоны кончились (игра принимает любые номера и повторяет
@@ -339,9 +349,9 @@ def capture_parts(client, char, out_dir, limits=None, frame=(720, 1280), settle=
                     break
                 f = os.path.join(out_dir, f"{part}_{p}.jpg")
                 _, g = shot(expr, f)
-                is_dup = any(float(np.abs(g - o).mean()) < dup_thr for o in seen)
+                is_dup = any(face_delta(g, o) < dup_thr for o in seen)
                 dups = dups + 1 if is_dup else 0
-                delta = float(np.abs(g - base_g).mean())
+                delta = face_delta(g, base_g)
                 entries.append({"id": f"{part}_{p}", **expr, "file": os.path.basename(f), "delta": round(delta, 2), "dup": is_dup})
                 seen.append(g)
                 max_delta = max(max_delta, delta)
@@ -576,7 +586,7 @@ def cmd_capture(stage, client, char=None, base=None, redo=False, log=print):
     invalidate(stage, base)
     if stage == "parts":
         manifest, info = capture_parts(client, char, sp["dir"], redo=redo, log=log, shooter=shooter,
-                                       dup_thr=max(0.5, mode.get("dup_thr", 0.5)), vis_thr=max(1.5, mode.get("vis_thr", 1.5)))
+                                       dup_thr=max(0.15, mode.get("dup_thr", 0.15)), vis_thr=max(0.5, mode.get("vis_thr", 0.5)))
         save_json(os.path.join(sp["base"], "counts.json"), info)
         if not any(v["visible"] for v in info.values()):
             raise SystemExit("ни одна часть лица не меняет картинку: выполните diagnose (python -m tools.brain.calibrate diagnose) и проверьте камеру на лице (renders/calibration/parts/base.jpg)")
