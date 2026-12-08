@@ -72,7 +72,7 @@ def resolve_clip(anims, name, personality=None):
 
 def gesture_names(anims):
     """Жесты для режиссёра: все клипы кроме ожидания и простых стоек."""
-    return [k for k in anims.get("clips", {}) if k != "idle" and not k.startswith("stand")]
+    return [k for k in anims.get("clips", {}) if k not in ("idle", "initial") and not k.startswith("stand")]
 
 
 def load_emotions(path=EMOTIONS_PATH):
@@ -95,8 +95,6 @@ def anim_allowed(anims, group, category, no):
     return any(g == group and c == category and lo <= no <= hi for g, c, lo, hi in anims.get("allowed_ranges", []))
 
 
-def gesture_names(anims):
-    return [k for k in anims.get("clips", {}) if k != "idle"]
 
 
 def load_look(path=LOOK_PATH):

@@ -102,17 +102,7 @@ def parts_jobs(counts):
     return jobs
 
 
-# ---------------------------------------------------------------- заморозка анимации и снимок лица
-def freeze_animation(client, char, on, log=print):
-    """Скорость аниматора 0: поза замирает (иначе голова качается и снимки различаются из-за движения, а не лица)."""
-    try:
-        client.call("set_member", path=f"char:{char}.charAnimeCtrl.animator.speed", value=0.0 if on else 1.0)
-        return True
-    except BridgeError as e:
-        log(f"Внимание: не удалось {'заморозить' if on else 'вернуть'} анимацию ({e}); снимки могут шуметь от движения")
-        return False
-
-
+# ---------------------------------------------------------------- снимок лица
 def gray_small(path, size=96):
     return np.asarray(Image.open(path).convert("L").resize((size, size), Image.BILINEAR)).astype(np.float32)
 
@@ -176,7 +166,6 @@ def crop_face(png_path, out_path, side=512, zoom=1.5):
 def _restore(client, char, cam0):
     client.set_expression(char, eyebrow=0, eyes=0, mouth=0)
     client.set_blink(char, True)
-    freeze_animation(client, char, False)
     autoframe.set_cam(client, cam0)
 
 
@@ -194,7 +183,6 @@ def capture_parts(client, char, out_dir, limits=None, frame=(720, 1280), settle=
     try:
         autoframe.set_cam(client, cam)
         client.set_blink(char, False)
-        freeze_animation(client, char, True, log)
         time.sleep(0.8)                                       # волосы успокаиваются
         bf = os.path.join(out_dir, "base.jpg")
         _, base_g = shoot_face(client, char, {"eyebrow": 0, "eyes": 0, "mouth": 0}, bf, work, frame, settle)
@@ -241,7 +229,6 @@ def capture(client, char, jobs, out_dir, frame=(720, 1280), settle=0.4, redo=Fal
     try:
         autoframe.set_cam(client, cam)
         client.set_blink(char, False)
-        freeze_animation(client, char, True, log)
         time.sleep(0.8)
         for i, j in enumerate(jobs, 1):
             f = os.path.join(out_dir, j["id"] + ".jpg")
@@ -395,12 +382,12 @@ def write_emotions(result, path=None, accept_low=False):
 
 def emotions_sheet(result, combo_manifest, folder, out_path, base_file=None, accept_low=False):
     files = {m["id"]: m["file"] for m in combo_manifest}
-    tiles = [("neutral 0/0/0", base_file)] if base_file else []
+    tiles = [("neutral 0/0/0", base_file)] if base_file else []       # подписи латиницей: шрифт PIL по умолчанию не знает кириллицу
     for e, v in result.items():
         f = files.get(combo_id((v["eyebrow"], v["eyes"], v["mouth"])))
         used = v["confidence"] == "ok" or accept_low
-        tiles.append((f"{e} {v['eyebrow']}/{v['eyes']}/{v['mouth']} {'ok' if v['confidence'] == 'ok' else 'НЕТ (лучшее ненадёжно)'}"
-                      + ("" if used else " [не записано]"), f))
+        tiles.append((f"{e} {v['eyebrow']}/{v['eyes']}/{v['mouth']} " + ("ok" if v["confidence"] == "ok" else "low")
+                      + ("" if used else " (not saved)"), f))
     side = 256
     sheet = Image.new("RGB", (side * max(1, len(tiles)), side + 16), (235, 235, 235))
     d = ImageDraw.Draw(sheet)
@@ -420,6 +407,17 @@ def stage_paths(stage, base=None):
             "scores": os.path.join(b, f"{stage}_scores.json"), "base": b}
 
 
+def invalidate(stage, base=None):
+    """Пересъёмка делает старые оценки недействительными: оценки привязаны к номерам снимков, а картинки новые."""
+    b = cal_dir(base)
+    names = {"parts": ["parts_manifest.json", "parts_scores.json", "combos_manifest.json", "combos_scores.json", "proposal.json", "emotions_sheet.jpg"],
+             "combos": ["combos_manifest.json", "combos_scores.json", "emotions_sheet.jpg"]}[stage]
+    for n in names:
+        p = os.path.join(b, n)
+        if os.path.exists(p):
+            os.remove(p)
+
+
 def cmd_capture(stage, client, char=None, base=None, redo=False, log=print):
     sp = stage_paths(stage, base)
     chars = client.list_chars()
@@ -427,9 +425,13 @@ def cmd_capture(stage, client, char=None, base=None, redo=False, log=print):
         raise SystemExit("В сцене Studio нет персонажей: загрузите Main.")
     char = char if char is not None else chars[0]["key"]
     anims = executor.load_anims()
-    idle = executor.resolve_clip(anims, "idle")["anim"]
-    client.set_anim(char, *idle)                       # стабильная поза ожидания
-    time.sleep(0.7)
+    # Статичная поза: в ожидании Ани качается, и снимки различались бы от движения головы. Аниматор замораживать нельзя:
+    # через него идёт и мимика, лицо при speed=0 перестаёт реагировать на шаблоны (проверено на живой Studio).
+    init = executor.resolve_clip(anims, "initial")
+    shoot.verify_anim(client, init["anim"], init["name"])
+    client.set_anim(char, *init["anim"])
+    time.sleep(0.8)
+    invalidate(stage, base)
     if stage == "parts":
         manifest, info = capture_parts(client, char, sp["dir"], redo=redo, log=log)
         save_json(os.path.join(sp["base"], "counts.json"), info)
@@ -449,6 +451,10 @@ def cmd_capture(stage, client, char=None, base=None, redo=False, log=print):
         log(f"Сочетаний для проверки: {len(jobs)}")
         manifest = capture(client, char, jobs, sp["dir"], redo=redo, log=log)
     save_json(sp["manifest"], manifest)
+    try:                                                         # вернуть позу ожидания (калибровке она больше не нужна)
+        client.set_anim(char, *executor.resolve_clip(anims, "idle")["anim"])
+    except BridgeError:
+        pass
     nxt = "judge parts" if stage == "parts" else "judge combos"
     log(f"\nГотово: {sp['dir']}. Теперь закройте Studio, запустите Ollama и выполните:\n  python -m tools.brain.calibrate {nxt}")
     return manifest

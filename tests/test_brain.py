@@ -211,7 +211,8 @@ def test_anim_whitelist_and_gesture_mapping():
     assert executor.resolve_clip(anims, "нет такого") is None
     with pytest.raises(ValueError):
         executor.resolve_clip(anims, "wave", "нет такого характера")
-    assert "idle" not in executor.gesture_names(anims) and "wave" in executor.gesture_names(anims)
+    names = executor.gesture_names(anims)
+    assert "idle" not in names and "initial" not in names and "wave" in names and not any(n.startswith("stand") for n in names)
     script = {"say": "", "actions": [{"t": 0.0, "do": "gesture", "name": "wave"}]}
     f, w = executor.build_timeline(script, 10, [0.0], EMO, anims=anims)
     assert {"cmd": "set_anim", "group": 0, "category": 0, "no": 68} in f[0] and not w

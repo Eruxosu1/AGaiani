@@ -165,8 +165,9 @@ def test_capture_stage_parts_end_to_end_on_mock(srv, tmp_path):
     assert info["eyebrow"]["visible"] is False and info["eyes"]["visible"] and info["mouth"]["count"] == 20
     assert all(os.path.exists(tmp_path / "parts" / m["file"]) for m in man)
     assert any("НЕ ВИДЕН" in l for l in lines)
-    speeds = [r["value"] for r in srv.state.history if r["cmd"] == "set_member" and r["path"].endswith("animator.speed")]
-    assert speeds == [0.0, 1.0]                                        # анимация заморожена на время съёмки и возвращена
+    assert not any(r["cmd"] == "set_member" and r["path"].endswith("animator.speed") for r in srv.state.history)    # аниматор не трогаем: мимика идёт через него
+    poses = [(r["group"], r["category"], r["no"]) for r in srv.state.history if r["cmd"] == "set_anim"]
+    assert poses[0] == (0, 0, 0) and poses[-1] == (0, 0, 61)           # съёмка в статичной начальной позе, потом снова ожидание
     assert srv.state.chars[0]["blink"] is True
     assert srv.state.chars[0]["expression"] == {"eyebrow": 0, "eyes": 0, "mouth": 0}
     assert cal.cmd_status(str(tmp_path), log=lambda *a: None) == "judge parts"
@@ -252,3 +253,38 @@ def test_reset_clears_all_but_neutral(tmp_path):
     emo = executor.load_emotions(str(p))
     assert emo["neutral"] == {"eyebrow": 0, "eyes": 0, "mouth": 0}
     assert emo["happy"] == {"eyebrow": None, "eyes": None, "mouth": None} and emo["sad"]["eyes"] is None
+
+
+def test_recapture_invalidates_stale_scores_and_later_stages(srv, tmp_path):
+    """Оценки привязаны к номерам снимков: после пересъёмки старые оценки не должны использоваться (так было в первом повторном прогоне)."""
+    for n in ("parts_manifest.json", "parts_scores.json", "combos_manifest.json", "combos_scores.json", "proposal.json", "emotions_sheet.jpg"):
+        (tmp_path / n).write_text("{}", encoding="utf-8")
+    with AniClient(port=srv.port) as c:
+        cal.cmd_capture("parts", c, base=str(tmp_path), log=lambda *a: None)
+    assert not (tmp_path / "parts_scores.json").exists() and not (tmp_path / "combos_scores.json").exists()
+    assert not (tmp_path / "proposal.json").exists() and (tmp_path / "parts_manifest.json").exists()        # манифест новый
+    for n in ("combos_manifest.json", "combos_scores.json"):
+        (tmp_path / n).write_text("{}", encoding="utf-8")
+    cal.invalidate("combos", str(tmp_path))
+    assert not (tmp_path / "combos_scores.json").exists() and (tmp_path / "parts_manifest.json").exists()
+
+
+def test_capture_refuses_when_initial_pose_name_mismatches(srv, tmp_path, monkeypatch):
+    anims = executor.load_anims()
+    bad = {**anims, "clips": {**anims["clips"], "initial": {"anim": [0, 0, 0], "name": "НЕТ_ТАКОГО"}}}
+    monkeypatch.setattr(executor, "load_anims", lambda *a, **k: bad)
+    with AniClient(port=srv.port) as c:
+        with pytest.raises(SystemExit, match="ожидалось"):
+            cal.cmd_capture("parts", c, base=str(tmp_path), log=lambda *a: None)
+    assert srv.state.chars[0]["anim"] is None
+
+
+def test_sheet_labels_are_ascii(tmp_path):
+    res = {"happy": {"eyebrow": 0, "eyes": 1, "mouth": 2, "confidence": "low", "score": 3.0, "margin": 0.5}}
+    Image.new("RGB", (64, 64)).save(tmp_path / "b.jpg")
+    Image.new("RGB", (64, 64)).save(tmp_path / "c.jpg")
+    out = cal.emotions_sheet(res, [{"id": "c_0_1_2", "file": "c.jpg"}], str(tmp_path), str(tmp_path / "s.jpg"), "b.jpg")
+    assert os.path.exists(out)
+    src = open(cal.__file__, encoding="utf-8").read()
+    seg = src[src.index("def emotions_sheet"):src.index("# ---------------------------------------------------------------- команды")]
+    assert "НЕТ" not in seg                                                # кириллицы в подписях листа нет (иначе квадратики)
