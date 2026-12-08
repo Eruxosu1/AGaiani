@@ -7,6 +7,7 @@ Studio и модель-критик (qwen2.5vl:7b в Ollama) работают п
     2. (Studio закрыта, Ollama запущена) python -m tools.brain.calibrate judge parts
     3. (Studio открыта)                python -m tools.brain.calibrate capture combos
     4. (Studio закрыта)                python -m tools.brain.calibrate judge combos        -> character/emotions.json
+    python -m tools.brain.calibrate diagnose    # (Studio открыта) ПЕРВЫМ ДЕЛОМ: найти режим съёмки, в котором лицо реагирует на шаблоны
     python -m tools.brain.calibrate status      # где остановились и что делать дальше
     python -m tools.brain.calibrate reset       # сбросить эмоции (кроме neutral) в null перед повторной калибровкой
     (при повторе добавьте --redo к capture, чтобы переснять уже снятые картинки)
@@ -169,14 +170,154 @@ def _restore(client, char, cam0):
     autoframe.set_cam(client, cam0)
 
 
+# ---------------------------------------------------------------- режимы съёмки лица
+# Мимика зависит от того, как игра обновляется во время съёмки (проверено на живой Studio: при speed=0 и в начальной позе лицо
+# замирало). Какой режим работает, программа выясняет сама (diagnose) и записывает в mode.json.
+MODES = {
+    "idle_rt": {"anim": "idle", "step": False, "doc": "ожидание, реальное время (Ани качается: помеха учитывается)"},
+    "static_rt": {"anim": "initial", "step": False, "doc": "начальная поза, реальное время"},
+    "idle_step": {"anim": "idle", "step": True, "doc": "ожидание, фиксированный шаг времени (одна фаза у каждого снимка)"},
+    "init_step": {"anim": "initial", "step": True, "doc": "начальная поза, фиксированный шаг времени"},
+}
+DEFAULT_MODE = "idle_rt"          # режим первого прогона, в нём лицо работало
+STEP_FPS = 30
+PROBE_EXPRS = [{"eyes": 4}, {"eyes": 8}, {"eyes": 12}, {"mouth": 10}, {"mouth": 18}, {"mouth": 30}, {"eyebrow": 8}]
+
+
+def mode_path(base=None):
+    return os.path.join(cal_dir(base), "mode.json")
+
+
+def load_mode(base=None):
+    m = load_json(mode_path(base))
+    if m and m.get("mode") in MODES:
+        return m
+    return {"mode": DEFAULT_MODE, "noise": 0.0, "default": True}
+
+
+class FaceShooter:
+    """Снимает крупный план лица в выбранном режиме. Реальное время: set_expression, пауза, render_frame. Фиксированный шаг:
+    анимация запускается заново (одна и та же фаза), выражение ставится, и render_sequence прокручивает settle секунд игрового
+    времени без съёмки (preroll), снимая один кадр."""
+
+    def __init__(self, client, char, anims, mode, work, frame=(720, 1280), settle=0.4, fps=STEP_FPS):
+        self.client, self.char, self.mode, self.work = client, char, mode, work
+        self.frame, self.settle, self.fps = frame, settle, fps
+        self.spec = MODES[mode]
+        clip = executor.resolve_clip(anims, self.spec["anim"])
+        self.anim, self.token = clip["anim"], clip["name"]
+
+    def prepare(self):
+        shoot.verify_anim(self.client, self.anim, self.token)
+        self.client.set_anim(self.char, *self.anim)
+        time.sleep(0.8)
+
+    def shoot(self, expr, out_file):
+        os.makedirs(self.work, exist_ok=True)
+        if not self.spec["step"]:
+            return shoot_face(self.client, self.char, expr, out_file, self.work, self.frame, self.settle)
+        c = self.client
+        c.set_anim(self.char, *self.anim)
+        c.set_expression(self.char, eyebrow=expr["eyebrow"], eyes=expr["eyes"], mouth=expr["mouth"])
+        seq = os.path.join(self.work, "seq")
+        c.render_sequence(seq, self.fps, 1, preroll=max(1, int(round(self.settle * self.fps))), width=self.frame[0],
+                          height=self.frame[1], downscale=2, alpha=True, poll=0.3)
+        covered = crop_face(os.path.join(seq, "00000.png"), out_file)
+        return covered, gray_small(out_file)
+
+
+def _zero():
+    return {"eyebrow": 0, "eyes": 0, "mouth": 0}
+
+
+def diagnose(client, char, out_dir, base=None, modes=None, frame=(720, 1280), settle=0.4, log=print):
+    """Пробует каждый режим съёмки на заведомо сильных выражениях. Для режима: шум (два снимка нейтрального лица подряд),
+    сигнал (наибольшее отличие сильного выражения от нейтрального), совпало ли выражение при чтении обратно из игры.
+    Режим годен, если сигнал не меньше max(1.5, 3 шума). Выбирается годный с лучшим отношением сигнала к шуму; запись в mode.json."""
+    anims = executor.load_anims()
+    work = os.path.join(out_dir, "_work")
+    os.makedirs(work, exist_ok=True)
+    names = modes or list(MODES)
+    FaceShooter(client, char, anims, "idle_rt", work, frame, settle).prepare()
+    cam, cam0 = fit_face_camera(client, char, work)
+    log(f"Камера на лице: fov {cam['fov']:.1f}, цель {[round(v, 2) for v in cam['target']]}")
+    rows = []
+    try:
+        autoframe.set_cam(client, cam)
+        client.set_blink(char, False)
+        for name in names:
+            log(f"\nРежим {name}: {MODES[name]['doc']}")
+            sh = FaceShooter(client, char, anims, name, work, frame, settle)
+            try:
+                sh.prepare()
+                bf_a, bf_b = os.path.join(out_dir, f"{name}_base.jpg"), os.path.join(out_dir, f"{name}_base2.jpg")
+                _, ga = sh.shoot(_zero(), bf_a)
+                _, gb = sh.shoot(_zero(), bf_b)
+                noise = float(np.abs(ga - gb).mean())
+                best, best_f, applied, tried = 0.0, None, 0, 0
+                for k, part in enumerate(PROBE_EXPRS):
+                    expr = {**_zero(), **part}
+                    f = os.path.join(out_dir, f"{name}_probe{k}.jpg")
+                    try:
+                        _, g = sh.shoot(expr, f)
+                        st = client.get_state(char)
+                    except BridgeError:
+                        continue
+                    tried += 1
+                    applied += all(st.get(STATE_KEY[p]) == v for p, v in part.items())
+                    d = float(np.abs(g - ga).mean())
+                    if d > best:
+                        best, best_f = d, f
+            except (BridgeError, SystemExit) as e:
+                log(f"  режим не удался: {e}")
+                rows.append({"mode": name, "usable": False, "error": str(e)})
+                continue
+            usable = best >= max(1.5, 3 * noise)
+            rows.append({"mode": name, "noise": round(noise, 2), "signal": round(best, 2), "applied": f"{applied}/{tried}",
+                         "usable": usable, "score": round(best / (noise + 0.3), 2), "base": bf_a, "best": best_f})
+            log(f"  шум {noise:.2f}, сигнал {best:.2f}, выражение принято игрой {applied} из {tried}: {'ГОДЕН' if usable else 'лицо не реагирует'}")
+    finally:
+        _restore(client, char, cam0)
+        try:
+            client.set_anim(char, *executor.resolve_clip(anims, "idle")["anim"])
+        except (BridgeError, SystemExit):
+            pass
+    sheet_rows = [r for r in rows if r.get("base")]
+    if sheet_rows:
+        side = 256
+        sheet = Image.new("RGB", (2 * side, side * len(sheet_rows)), (255, 255, 255))
+        d = ImageDraw.Draw(sheet)
+        for i, r in enumerate(sheet_rows):
+            for j, key in enumerate(("base", "best")):
+                if r.get(key):
+                    sheet.paste(Image.open(r[key]).convert("RGB").resize((side, side)), (j * side, i * side))
+            d.text((4, i * side + 2), f"{r['mode']} noise {r['noise']} signal {r['signal']} " + ("OK" if r["usable"] else "no"), fill=(255, 255, 0))
+        save_to = os.path.join(cal_dir(base), "diagnose_sheet.jpg")
+        sheet.save(save_to, quality=88)
+        log(f"\nЛист (слева нейтральное лицо, справа самое сильное выражение; пришлите его): {save_to}")
+    good = sorted([r for r in rows if r.get("usable")], key=lambda r: -r["score"])
+    save_json(os.path.join(cal_dir(base), "diagnose.json"), rows)
+    if not good:
+        log("\nНи один режим не заставил лицо реагировать. Пришлите diagnose_sheet.jpg и вывод: следующим шагом будет другой способ (плагин).")
+        return None
+    top = good[0]
+    choice = {"mode": top["mode"], "noise": top["noise"], "signal": top["signal"],
+              "dup_thr": round(max(0.5, 2 * top["noise"]), 2), "vis_thr": round(max(1.5, 3 * top["noise"]), 2)}
+    save_json(mode_path(base), choice)
+    log(f"\nВыбран режим {top['mode']} (шум {top['noise']}, сигнал {top['signal']}). Записано: {mode_path(base)}")
+    log("Дальше: python -m tools.brain.calibrate capture parts --redo")
+    return choice
+
+
 def capture_parts(client, char, out_dir, limits=None, frame=(720, 1280), settle=0.4, dup_thr=0.5, dup_run=3, vis_thr=1.5,
-                  redo=False, log=print):
+                  redo=False, log=print, shooter=None):
     """Снимает по одному шаблону каждой части лица (остальное нейтрально). Анимация заморожена. Конец списка находится по картинкам:
     три подряд снимка, неотличимых от уже снятых той же части, значит шаблоны кончились (игра принимает любые номера и повторяет
     последний или идёт по кругу). Часть, ни один шаблон которой не меняет картинку заметно (брови под чёлкой), считается невидимой."""
     lim = {"eyebrow": 60, "eyes": 60, "mouth": 120, **(limits or {})}
     os.makedirs(os.path.join(out_dir, "_work"), exist_ok=True)
     work = os.path.join(out_dir, "_work")
+    shot = shooter.shoot if shooter else (lambda expr, f: shoot_face(client, char, expr, f, work, frame, settle))
     cam, cam0 = fit_face_camera(client, char, work)
     log(f"Камера на лице: fov {cam['fov']:.1f}, цель {[round(v, 2) for v in cam['target']]}")
     manifest, info = [], {}
@@ -185,7 +326,7 @@ def capture_parts(client, char, out_dir, limits=None, frame=(720, 1280), settle=
         client.set_blink(char, False)
         time.sleep(0.8)                                       # волосы успокаиваются
         bf = os.path.join(out_dir, "base.jpg")
-        _, base_g = shoot_face(client, char, {"eyebrow": 0, "eyes": 0, "mouth": 0}, bf, work, frame, settle)
+        _, base_g = shot(_zero(), bf)
         manifest.append({"id": "base", "eyebrow": 0, "eyes": 0, "mouth": 0, "file": "base.jpg", "delta": 0.0})
         for part in PARTS:
             seen, entries, dups, max_delta = [base_g], [], 0, 0.0
@@ -197,7 +338,7 @@ def capture_parts(client, char, out_dir, limits=None, frame=(720, 1280), settle=
                 except BridgeError:
                     break
                 f = os.path.join(out_dir, f"{part}_{p}.jpg")
-                _, g = shoot_face(client, char, expr, f, work, frame, settle)
+                _, g = shot(expr, f)
                 is_dup = any(float(np.abs(g - o).mean()) < dup_thr for o in seen)
                 dups = dups + 1 if is_dup else 0
                 delta = float(np.abs(g - base_g).mean())
@@ -219,10 +360,11 @@ def capture_parts(client, char, out_dir, limits=None, frame=(720, 1280), settle=
     return manifest, info
 
 
-def capture(client, char, jobs, out_dir, frame=(720, 1280), settle=0.4, redo=False, log=print):
+def capture(client, char, jobs, out_dir, frame=(720, 1280), settle=0.4, redo=False, log=print, shooter=None):
     """Снимает лицо для каждого задания (брови, глаза, рот), возвращает манифест. Камера, моргание и анимация восстанавливаются."""
     work = os.path.join(out_dir, "_work")
     os.makedirs(work, exist_ok=True)
+    shot = shooter.shoot if shooter else (lambda expr, f: shoot_face(client, char, expr, f, work, frame, settle))
     cam, cam0 = fit_face_camera(client, char, work)
     log(f"Камера на лице: fov {cam['fov']:.1f}, цель {[round(v, 2) for v in cam['target']]}")
     manifest, low = [], 0
@@ -233,7 +375,7 @@ def capture(client, char, jobs, out_dir, frame=(720, 1280), settle=0.4, redo=Fal
         for i, j in enumerate(jobs, 1):
             f = os.path.join(out_dir, j["id"] + ".jpg")
             if redo or not os.path.exists(f):
-                covered, _ = shoot_face(client, char, j, f, work, frame, settle)
+                covered, _ = shot(j, f)
                 if covered < 0.25:
                     low += 1
             manifest.append({**j, "file": os.path.basename(f)})
@@ -425,18 +567,19 @@ def cmd_capture(stage, client, char=None, base=None, redo=False, log=print):
         raise SystemExit("В сцене Studio нет персонажей: загрузите Main.")
     char = char if char is not None else chars[0]["key"]
     anims = executor.load_anims()
-    # Статичная поза: в ожидании Ани качается, и снимки различались бы от движения головы. Аниматор замораживать нельзя:
-    # через него идёт и мимика, лицо при speed=0 перестаёт реагировать на шаблоны (проверено на живой Studio).
-    init = executor.resolve_clip(anims, "initial")
-    shoot.verify_anim(client, init["anim"], init["name"])
-    client.set_anim(char, *init["anim"])
-    time.sleep(0.8)
+    mode = load_mode(base)
+    shooter = FaceShooter(client, char, anims, mode["mode"], os.path.join(sp["dir"], "_work"))
+    log(f"Режим съёмки: {mode['mode']} ({MODES[mode['mode']]['doc']})")
+    if mode.get("default"):
+        log("  (режим не выбирался; если лицо не реагирует на шаблоны, выполните: python -m tools.brain.calibrate diagnose)")
+    shooter.prepare()
     invalidate(stage, base)
     if stage == "parts":
-        manifest, info = capture_parts(client, char, sp["dir"], redo=redo, log=log)
+        manifest, info = capture_parts(client, char, sp["dir"], redo=redo, log=log, shooter=shooter,
+                                       dup_thr=max(0.5, mode.get("dup_thr", 0.5)), vis_thr=max(1.5, mode.get("vis_thr", 1.5)))
         save_json(os.path.join(sp["base"], "counts.json"), info)
         if not any(v["visible"] for v in info.values()):
-            raise SystemExit("ни одна часть лица не меняет картинку: проверьте камеру на лице (renders/calibration/parts/base.jpg)")
+            raise SystemExit("ни одна часть лица не меняет картинку: выполните diagnose (python -m tools.brain.calibrate diagnose) и проверьте камеру на лице (renders/calibration/parts/base.jpg)")
     else:
         parts_scores = load_json(stage_paths("parts", base)["scores"])
         pman = load_json(stage_paths("parts", base)["manifest"])
@@ -449,7 +592,7 @@ def cmd_capture(stage, client, char=None, base=None, redo=False, log=print):
         jobs = combo_jobs(proposal)
         jobs.insert(0, {"id": "base", "eyebrow": 0, "eyes": 0, "mouth": 0})
         log(f"Сочетаний для проверки: {len(jobs)}")
-        manifest = capture(client, char, jobs, sp["dir"], redo=redo, log=log)
+        manifest = capture(client, char, jobs, sp["dir"], redo=redo, log=log, shooter=shooter)
     save_json(sp["manifest"], manifest)
     try:                                                         # вернуть позу ожидания (калибровке она больше не нужна)
         client.set_anim(char, *executor.resolve_clip(anims, "idle")["anim"])
@@ -458,6 +601,14 @@ def cmd_capture(stage, client, char=None, base=None, redo=False, log=print):
     nxt = "judge parts" if stage == "parts" else "judge combos"
     log(f"\nГотово: {sp['dir']}. Теперь закройте Studio, запустите Ollama и выполните:\n  python -m tools.brain.calibrate {nxt}")
     return manifest
+
+
+def cmd_diagnose(client, char=None, base=None, log=print):
+    chars = client.list_chars()
+    if not chars:
+        raise SystemExit("В сцене Studio нет персонажей: загрузите Main.")
+    char = char if char is not None else chars[0]["key"]
+    return diagnose(client, char, os.path.join(cal_dir(base), "diagnose"), base=base, log=log)
 
 
 def cmd_judge(stage, backend, base=None, log=print, emotions_path=None, accept_low=False):
@@ -511,7 +662,7 @@ def cmd_status(base=None, log=print):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Калибровка эмоций лица Ани", formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
-    ap.add_argument("action", choices=["capture", "judge", "status", "reset"])
+    ap.add_argument("action", choices=["capture", "judge", "status", "reset", "diagnose"])
     ap.add_argument("stage", nargs="?", choices=["parts", "combos"])
     ap.add_argument("--model", default="qwen2.5vl:7b")
     ap.add_argument("--cpu", action="store_true", help="модель считает на процессоре (можно при открытой Studio, но медленно)")
@@ -525,6 +676,9 @@ def main(argv=None):
         return cmd_status()
     if a.action == "reset":
         return cmd_reset()
+    if a.action == "diagnose":
+        with AniClient(a.host, a.port, timeout=90) as c:
+            return cmd_diagnose(c, a.char)
     if not a.stage:
         ap.error("нужен этап: parts или combos")
     if a.action == "capture":

@@ -155,6 +155,7 @@ def test_fit_face_camera_moves_to_head_and_zooms_in(srv, tmp_path):
 
 
 def test_capture_stage_parts_end_to_end_on_mock(srv, tmp_path):
+    cal.save_json(cal.mode_path(str(tmp_path)), {"mode": "static_rt", "noise": 0.0})
     lines = []
     with AniClient(port=srv.port) as c:
         man = cal.cmd_capture("parts", c, base=str(tmp_path), log=lines.append)
@@ -273,6 +274,7 @@ def test_capture_refuses_when_initial_pose_name_mismatches(srv, tmp_path, monkey
     anims = executor.load_anims()
     bad = {**anims, "clips": {**anims["clips"], "initial": {"anim": [0, 0, 0], "name": "НЕТ_ТАКОГО"}}}
     monkeypatch.setattr(executor, "load_anims", lambda *a, **k: bad)
+    cal.save_json(cal.mode_path(str(tmp_path)), {"mode": "static_rt", "noise": 0.0})
     with AniClient(port=srv.port) as c:
         with pytest.raises(SystemExit, match="ожидалось"):
             cal.cmd_capture("parts", c, base=str(tmp_path), log=lambda *a: None)
@@ -288,3 +290,41 @@ def test_sheet_labels_are_ascii(tmp_path):
     src = open(cal.__file__, encoding="utf-8").read()
     seg = src[src.index("def emotions_sheet"):src.index("# ---------------------------------------------------------------- команды")]
     assert "НЕТ" not in seg                                                # кириллицы в подписях листа нет (иначе квадратики)
+
+
+def test_diagnose_picks_the_mode_in_which_the_face_reacts(srv, tmp_path):
+    """Как в живой Studio: в реальном времени лицо работает только в ожидании, в шаге времени только в начальной позе."""
+    srv.state.face_ok = {"idle_rt", "initial_step"}
+    lines = []
+    with AniClient(port=srv.port) as c:
+        res = cal.cmd_diagnose(c, base=str(tmp_path), log=lines.append)
+    rows = {r["mode"]: r for r in json.load(open(tmp_path / "diagnose.json", encoding="utf-8"))}
+    assert rows["idle_rt"]["usable"] and rows["init_step"]["usable"]
+    assert not rows["static_rt"]["usable"] and not rows["idle_step"]["usable"]
+    assert res["mode"] in ("idle_rt", "init_step") and cal.load_mode(str(tmp_path))["mode"] == res["mode"]
+    assert os.path.exists(tmp_path / "diagnose_sheet.jpg")
+    assert srv.state.chars[0]["blink"] is True and srv.state.chars[0]["expression"] == {"eyebrow": 0, "eyes": 0, "mouth": 0}
+    assert srv.state.chars[0]["anim"] == [0, 0, 61]                      # после проверки снова ожидание
+
+
+def test_diagnose_reports_when_no_mode_works_and_keeps_old_choice(srv, tmp_path):
+    srv.state.face_ok = set()
+    lines = []
+    with AniClient(port=srv.port) as c:
+        assert cal.cmd_diagnose(c, base=str(tmp_path), log=lines.append) is None
+    assert not os.path.exists(cal.mode_path(str(tmp_path)))
+    assert any("Ни один режим" in l for l in lines)
+
+
+def test_capture_uses_the_chosen_step_mode(srv, tmp_path):
+    srv.state.face_ok = {"initial_step"}
+    cal.save_json(cal.mode_path(str(tmp_path)), {"mode": "init_step", "noise": 0.0})
+    with AniClient(port=srv.port) as c:
+        man = cal.cmd_capture("parts", c, base=str(tmp_path), log=lambda *a: None)
+    assert len(man) > 20 and any(r["cmd"] == "render_sequence" for r in srv.state.history)
+    info = json.load(open(tmp_path / "counts.json", encoding="utf-8"))
+    assert info["eyes"]["visible"] and info["mouth"]["visible"]
+
+
+def test_default_mode_without_diagnose_is_the_one_that_worked_first():
+    assert cal.load_mode("/nonexistent-dir")["mode"] == "idle_rt"

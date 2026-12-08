@@ -20,6 +20,7 @@ class _State:
         self.members = {}
         self.frames = 0
         self.limits = {"eyebrow": 8, "eyes": 16, "mouth": 20}
+        self.face_ok = None           # None: лицо реагирует всегда; иначе набор режимов вида 'idle_rt', 'initial_step' (как в настоящей игре: не во всех режимах)
         self.clamp = False            # True: как у настоящей игры, любые номера принимаются, а лицо повторяет последний шаблон
         self.seq = {"running": False, "done": 0, "total": 0, "error": None, "out_dir": None, "seconds": 0.0}
         self.history = []
@@ -40,7 +41,7 @@ def _anim_catalog():
     return out
 
 
-def _render_rect(st, w, h, width_units):
+def _render_rect(st, w, h, width_units, kind="rt"):
     """Модель кадра: «персонаж» это прямоугольник x in [-w/2, w/2], y in [2, 14.5] (низ обрезается кадром, как у настоящего); камера смотрит на target, изображение по x зеркальное
     (как при повороте камеры на 180 градусов). Нужен, чтобы проверять autoframe без игры."""
     import math
@@ -58,6 +59,10 @@ def _render_rect(st, w, h, width_units):
     e = dict(st.chars[0]["expression"]) if 0 in st.chars else {"eyes": 0, "mouth": 0}
     if st.clamp:
         e = {k: min(v, st.limits[k] - 1) for k, v in e.items()}
+    if st.face_ok is not None and 0 in st.chars:
+        pose = "initial" if st.chars[0]["anim"] == [0, 0, 0] else "idle"
+        if f"{pose}_{kind}" not in st.face_ok:
+            e = {"eyebrow": 0, "eyes": 0, "mouth": 0}
     g = 30 + 10 * e["eyes"] + 3 * e["mouth"]                       # «лицо»: яркость зависит от глаз и рта; брови не видны (чёлка)
     d.rectangle([x0, y0, x1, y0 + 0.35 * (y1 - y0)], fill=(g, g, g, 255))      # «голова»: верхняя часть силуэта, габариты не меняются
     return im
@@ -99,7 +104,7 @@ def handle(st, req):
                     handle(st, {k: v for k, v in op.items()})
                 import math as _m
                 wu = 2.5 + 2.5 * _m.sin(_m.pi * i / max(1, n - 1))            # «руки» расходятся и сходятся
-                _render_rect(st, w, h, wu).save(os.path.join(req["out_dir"], f"{start + i:0{pad}d}.png"))
+                _render_rect(st, w, h, wu, "step").save(os.path.join(req["out_dir"], f"{start + i:0{pad}d}.png"))
                 st.frames += 1
             st.seq = {"running": False, "done": n, "total": n, "error": None, "out_dir": req["out_dir"], "seconds": 0.0}
             return {"started": True, "count": n}
