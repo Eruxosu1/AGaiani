@@ -531,3 +531,96 @@ def test_critic_warns_about_cpu_fallback(tmp_path):
     cal.cmd_critic(base=str(tmp_path), get=_fake_get([MODEL], ps=[{"name": "qwen2.5vl:7b", "size": 6e9, "size_vram": 1e9}]),
                    ask=lambda p, q: {"t1.png": "red", "t2.png": "blue", "t3.png": "3"}[os.path.basename(p)], log=lines.append)
     assert any("процессоре" in l for l in lines)
+
+
+# ---------------------------------------------------------------- Ollama: способы вызова и проба
+class _FakeOllama:
+    """Поддельный сервер Ollama: запоминает запросы; ведёт себя как у пользователя: с format=json отвечает пустым {}."""
+    def __init__(self, empty_with_json=True):
+        import http.server, threading
+        outer = self
+        self.requests = []
+        self.empty_with_json = empty_with_json
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                outer.requests.append((self.path, body))
+                txt = "{}" if (body.get("format") == "json" and outer.empty_with_json) else "blue"
+                out = {"message": {"content": txt}} if self.path.endswith("/chat") else {"response": txt}
+                data = json.dumps(out).encode()
+                self.send_response(200); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
+        self.srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+        self.url = f"http://127.0.0.1:{self.srv.server_port}"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.srv.shutdown()
+
+
+def test_ollama_ask_builds_generate_and_chat_requests(tmp_path):
+    img = tmp_path / "a.png"
+    Image.new("RGB", (8, 8), (0, 0, 255)).save(img)
+    fo = _FakeOllama()
+    try:
+        assert cal.ollama_ask("m", fo.url, api="generate", fmt=None)(str(img), "q") == "blue"
+        assert cal.ollama_ask("m", fo.url, api="chat", fmt=None, num_ctx=4096)(str(img), "q") == "blue"
+        assert cal.ollama_ask("m", fo.url, api="generate", fmt="json")(str(img), "q") == "{}"
+    finally:
+        fo.close()
+    (p1, b1), (p2, b2), (p3, b3) = fo.requests
+    assert p1 == "/api/generate" and "format" not in b1 and b1["images"] and b1["prompt"] == "q"
+    assert p2 == "/api/chat" and b2["messages"][0]["images"] and b2["options"]["num_ctx"] == 4096 and "format" not in b2
+    assert p3 == "/api/generate" and b3["format"] == "json"
+
+
+def test_selftest_in_json_mode_asks_for_json_instead_of_one_word(tmp_path):
+    """Ошибка v6: запрос «ответь одним словом» при принудительном JSON давал {} и ложное «не видит картинки»."""
+    seen = []
+    def ask(path, prompt):
+        seen.append(prompt)
+        return json.dumps({"answer": {"t1.png": "red", "t2.png": "blue", "t3.png": 3}[os.path.basename(path)]})
+    ask.json_mode = True
+    res = cal.critic_selftest(ask, str(tmp_path / "w"), log=lambda *a: None)
+    assert res["vision"] and all("JSON" in q for q in seen)
+
+
+def test_probe_finds_the_working_call_style_and_judge_uses_it(tmp_path):
+    img = tmp_path / "x.png"
+    Image.new("RGB", (8, 8)).save(img)
+    fo = _FakeOllama()                                                  # generate+json: пусто; без формата: слова
+    names = [{"name": "qwen2.5vl:7b"}, {"name": "llama3.1:8b"}]
+    lines = []
+    try:
+        factory = lambda m, api, fmt: cal.ollama_ask(m, fo.url, api=api, fmt=fmt)
+        # «модель» отвечает по номеру картинки, чтобы фигуры были опознаны, когда ответ не пустой
+        def wrap(m, api, fmt):
+            inner = cal.ollama_ask(m, fo.url, api=api, fmt=fmt)
+            def ask(path, prompt):
+                r = inner(path, prompt)
+                return r if r == "{}" else {"t1.png": "red", "t2.png": "blue", "t3.png": "3"}.get(os.path.basename(path), '{"label": "neutral"}')
+            ask.json_mode = inner.json_mode
+            return ask
+        top = cal.cmd_probe(base=str(tmp_path), get=lambda p: {"models": names}, factory=wrap, log=lines.append)
+    finally:
+        fo.close()
+    assert top["fmt"] is None and top["api"] in ("generate", "chat")
+    assert [m for m in lines if "llama3.1" in m] == []                  # не «зрячие» модели не пробуются
+    cfg = cal.load_critic_cfg(str(tmp_path))
+    assert cfg["model"] == "qwen2.5vl:7b" and cfg["fmt"] is None
+    back = cal.ollama_vision_backend(base=str(tmp_path))                # judge возьмёт записанный способ
+    fo2 = _FakeOllama(empty_with_json=False)
+    try:
+        back2 = cal.ollama_vision_backend(url=fo2.url + "/api/generate", base=str(tmp_path))
+        back2(str(img))
+    finally:
+        fo2.close()
+    assert "format" not in fo2.requests[0][1]
+
+
+def test_probe_reports_when_nothing_sees(tmp_path):
+    lines = []
+    ask_blank = lambda m, api, fmt: (lambda p, q: "{}")
+    assert cal.cmd_probe(base=str(tmp_path), get=lambda p: {"models": [{"name": "qwen2.5vl:7b"}]}, factory=ask_blank, log=lines.append) is None
+    assert any("ни одна связка" in l for l in lines) and not os.path.exists(cal.critic_cfg_path(str(tmp_path)))

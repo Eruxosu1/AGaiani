@@ -12,6 +12,7 @@ Studio и модель-критик (qwen2.5vl:7b в Ollama) работают п
     python -m tools.brain.calibrate reset       # сбросить эмоции (кроме neutral) в null перед повторной калибровкой
     python -m tools.brain.calibrate set happy --eyes 3 --mouth 5   # назначить эмоцию вручную по листу parts_sheet_*.jpg
     python -m tools.brain.calibrate verify      # (Studio открыта) лицо для каждой заданной эмоции на одном листе
+    python -m tools.brain.calibrate critic --probe   # перебрать способы вызова Ollama и модели с «зрением», записать лучшую связку (critic.json)
     python -m tools.brain.calibrate critic      # проверить Ollama и модель-критик (версия, модель, видеопамять, зрение, различение лиц)
     (при повторе добавьте --redo к capture, чтобы переснять уже снятые картинки)
 
@@ -444,27 +445,56 @@ def ollama_get(path, base_url=OLLAMA_URL, timeout=10):
         return json.loads(r.read().decode("utf-8"))
 
 
-def ollama_ask(model="qwen2.5vl:7b", base_url=OLLAMA_URL, timeout=300, cpu=False):
-    """Функция (путь_к_картинке, запрос) -> текст ответа модели. cpu=True: считать на процессоре (когда видеокарту занимает Studio)."""
+CRITIC_VARIANTS = [("generate", "json"), ("generate", None), ("chat", None), ("chat", "json")]
+
+
+def critic_cfg_path(base=None):
+    return os.path.join(cal_dir(base), "critic.json")
+
+
+def load_critic_cfg(base=None):
+    return load_json(critic_cfg_path(base), None) or {}
+
+
+def ollama_ask(model="qwen2.5vl:7b", base_url=OLLAMA_URL, timeout=300, cpu=False, api="generate", fmt="json", num_ctx=None):
+    """Функция (путь_к_картинке, запрос) -> текст ответа модели. cpu=True: считать на процессоре (когда видеокарту занимает Studio).
+    api: generate или chat (у некоторых связок версия Ollama + модель работает только один из них); fmt: json (принудительный JSON,
+    у части моделей даёт пустой ответ {}) или None (свободный текст, JSON достаём сами)."""
     def ask(path, prompt):
         with open(path, "rb") as f:
             img = base64.b64encode(f.read()).decode("ascii")
         opts = {"temperature": 0}
         if cpu:
             opts["num_gpu"] = 0
-        body = json.dumps({"model": model, "prompt": prompt, "images": [img], "stream": False, "format": "json",
-                           "options": opts, "keep_alive": "10m"}).encode()
-        req = urllib.request.Request(base_url + "/api/generate", body, {"Content-Type": "application/json"})
+        if num_ctx:
+            opts["num_ctx"] = num_ctx
+        body = {"model": model, "stream": False, "options": opts, "keep_alive": "10m"}
+        if api == "chat":
+            body["messages"] = [{"role": "user", "content": prompt, "images": [img]}]
+        else:
+            body.update({"prompt": prompt, "images": [img]})
+        if fmt:
+            body["format"] = fmt
+        req = urllib.request.Request(base_url + f"/api/{api}", json.dumps(body).encode(), {"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read().decode("utf-8"))["response"]
+            d = json.loads(r.read().decode("utf-8"))
+        return d["message"]["content"] if api == "chat" else d["response"]
+    ask.json_mode = fmt == "json"
+    ask.variant = (model, api, fmt)
     return ask
 
 
-def ollama_vision_backend(model="qwen2.5vl:7b", url=None, timeout=300, cpu=False, prompt=None):
-    """Функция путь_к_картинке -> текст ответа модели (запрос по умолчанию: сравнение с нейтральным лицом)."""
+def ollama_vision_backend(model=None, url=None, timeout=300, cpu=False, prompt=None, base=None, api=None, fmt="cfg"):
+    """Функция путь_к_картинке -> текст ответа модели (запрос по умолчанию: сравнение с нейтральным лицом).
+    Модель и способ вызова берутся из critic.json (результат `critic --probe`), если не заданы явно."""
     prompt = prompt or PAIR_PROMPT
+    cfg = load_critic_cfg(base)
+    model = model or cfg.get("model") or "qwen2.5vl:7b"
+    use = cfg if cfg.get("model") == model else {}
+    api = api or use.get("api", "generate")
+    fmt = use.get("fmt", "json") if fmt == "cfg" else fmt
     base_url = (url or OLLAMA_URL + "/api/generate").rsplit("/api/", 1)[0]
-    ask = ollama_ask(model, base_url, timeout, cpu)
+    ask = ollama_ask(model, base_url, timeout, cpu, api, fmt)
     return lambda path: ask(path, prompt)
 
 
@@ -753,10 +783,14 @@ def critic_selftest(ask, work_dir, parts_dir=None, log=print):
     """Видит ли модель картинки и различает ли лица: простые фигуры (цвет, число), затем пара «нейтральное лицо - лицо с наибольшим
     отличием» из уже снятых снимков parts (если есть). ask(путь, запрос) -> текст. Возвращает словарь итогов."""
     os.makedirs(work_dir, exist_ok=True)
+    # в режиме JSON запрос обязан просить JSON: иначе модель, которой запретили свободный текст, отвечает пустым {} (ложное «не видит»)
+    jm = getattr(ask, "json_mode", False)
+    q_color = 'What color is the shape? Reply with JSON like {"answer": "<color>"}.' if jm else "What color is the shape? Answer with one word."
+    q_count = 'How many shapes are in the image? Reply with JSON like {"answer": <number>}.' if jm else "How many shapes are in the image? Answer with a digit."
     checks = [
-        ("красный круг: цвет", _shape_image(os.path.join(work_dir, "t1.png"), "circle", (220, 20, 20)), "What color is the shape? Answer with one word.", "red"),
-        ("синий квадрат: цвет", _shape_image(os.path.join(work_dir, "t2.png"), "rect", (20, 40, 220)), "What color is the shape? Answer with one word.", "blue"),
-        ("три круга: число", _shape_image(os.path.join(work_dir, "t3.png"), "circle", (20, 160, 40), 3), "How many shapes are in the image? Answer with a digit.", "3"),
+        ("красный круг: цвет", _shape_image(os.path.join(work_dir, "t1.png"), "circle", (220, 20, 20)), q_color, "red"),
+        ("синий квадрат: цвет", _shape_image(os.path.join(work_dir, "t2.png"), "rect", (20, 40, 220)), q_color, "blue"),
+        ("три круга: число", _shape_image(os.path.join(work_dir, "t3.png"), "circle", (20, 160, 40), 3), q_count, "3"),
     ]
     ok = 0
     answers = []
@@ -806,7 +840,9 @@ def cmd_critic(model="qwen2.5vl:7b", cpu=False, base=None, base_url=OLLAMA_URL, 
         raise SystemExit(f"Модели {model} нет в Ollama (после переустановки её нужно загрузить заново): ollama pull {model}")
     det = next((m.get("details", {}) for m in tags if m.get("name") == model), {})
     log(f"Модель {model}: {det.get('parameter_size', '?')}, квантование {det.get('quantization_level', '?')}, семейство {det.get('family', '?')}")
-    ask = ask or ollama_ask(model, base_url, cpu=cpu)
+    cfg = load_critic_cfg(base)
+    use = cfg if cfg.get("model") == model else {}
+    ask = ask or ollama_ask(model, base_url, cpu=cpu, api=use.get("api", "generate"), fmt=use.get("fmt", "json"))
     work = os.path.join(cal_dir(base), "critic_test")
     t0 = time.time()
     res = critic_selftest(ask, work, os.path.join(cal_dir(base), "parts"), log=log)
@@ -822,12 +858,60 @@ def cmd_critic(model="qwen2.5vl:7b", cpu=False, base=None, base_url=OLLAMA_URL, 
         pass
     verdict = []
     if not res["vision"]:
-        verdict.append("модель НЕ видит картинки как надо (простые фигуры определены неверно): переустановите модель (ollama pull) или обновите Ollama")
+        verdict.append("модель НЕ видит картинки как надо (простые фигуры определены неверно): выполните python -m tools.brain.calibrate critic --probe (проверит способы вызова и другие модели); переустановка не требуется, пока проба не скажет иное")
     if res["faces"] and not res["faces"]["discriminates"]:
         verdict.append("модель не различает нейтральное лицо и лицо с наибольшим отличием: оценке доверять нельзя, выбирайте шаблоны по листам parts_sheet_*.jpg")
     log("\nИтог: " + ("; ".join(verdict) if verdict else "критик в порядке (видит картинки" + (", различает лица)" if res["faces"] else "; лица не проверялись: нет снимков parts)")))
     res["ok"] = not verdict
     return res
+
+
+VISION_HINTS = ("vl", "gemma3", "gemma4", "llava", "minicpm-v", "moondream", "llama3.2-vision", "mistral-small3")
+
+
+def cmd_probe(model="qwen2.5vl:7b", extra_models=None, cpu=False, base=None, base_url=OLLAMA_URL, get=None, factory=None, log=print):
+    """Пробует способы вызова (generate/chat, с JSON-форматом и без) для модели и для других установленных моделей с «зрением»,
+    на простых фигурах и на лицах. Лучший записывается в critic.json: judge берёт модель и способ оттуда. Studio не нужна."""
+    get = get or (lambda p: ollama_get(p, base_url))
+    try:
+        names = [m.get("name") for m in get("/api/tags").get("models", [])]
+    except Exception as e:
+        raise SystemExit(f"Ollama не отвечает ({e}): запустите Ollama (приложение или ollama serve)")
+    factory = factory or (lambda m, api, fmt: ollama_ask(m, base_url, cpu=cpu, api=api, fmt=fmt))
+    cand = [model] + [m for m in (extra_models if extra_models is not None else names)
+                      if m != model and any(h in m.lower() for h in VISION_HINTS) and "cpu" not in m.lower()]
+    cand = [m for m in cand if m in names or m + ":latest" in names]
+    if not cand:
+        raise SystemExit(f"Нет подходящих моделей (нужна {model}: ollama pull {model})")
+    log("Проверяю модели: " + ", ".join(cand) + " (каждая загружается в видеопамять, это несколько минут)")
+    rows = []
+    for m in cand:
+        for api, fmt in CRITIC_VARIANTS:
+            t0 = time.time()
+            try:
+                r = critic_selftest(factory(m, api, fmt), os.path.join(cal_dir(base), "critic_test", f"{m.replace(':', '_')}_{api}_{fmt}"),
+                                    os.path.join(cal_dir(base), "parts"), log=lambda *a: None)
+            except Exception as e:
+                log(f"  {m} {api} {fmt or 'text'}: ошибка ({e})")
+                continue
+            faces = r.get("faces")
+            row = {"model": m, "api": api, "fmt": fmt, "shapes": f"{r['shapes_ok']}/{r['shapes_total']}", "vision": r["vision"],
+                   "faces": None if faces is None else bool(faces["discriminates"]), "seconds": round(time.time() - t0, 1),
+                   "score": r["shapes_ok"] + (3 if faces and faces["discriminates"] else 0) + (1 if r["vision"] else 0)}
+            rows.append(row)
+            log(f"  {m:24s} {api:8s} {fmt or 'text':5s} фигуры {row['shapes']}  лица: "
+                f"{'не проверялись' if row['faces'] is None else ('различает' if row['faces'] else 'НЕ различает')}  ({row['seconds']} с)")
+    save_json(os.path.join(cal_dir(base), "critic_probe.json"), rows)
+    good = sorted([r for r in rows if r["vision"]], key=lambda r: (-r["score"], r["seconds"]))
+    if not good:
+        log("\nИтог: ни одна связка не видит картинки. Пришлите этот вывод; пока выбирайте шаблоны по листам parts_sheet_*.jpg и `set`.")
+        return None
+    top = good[0]
+    save_json(critic_cfg_path(base), {"model": top["model"], "api": top["api"], "fmt": top["fmt"], "faces": top["faces"]})
+    log(f"\nЛучшая связка: {top['model']}, /api/{top['api']}, формат {top['fmt'] or 'свободный текст'}. Записано: {critic_cfg_path(base)}")
+    if top["faces"] is False:
+        log("Но лица она не различает: оценке эмоций доверять нельзя, выбирайте шаблоны по листам parts_sheet_*.jpg (set / verify).")
+    return top
 
 
 def cmd_set(emotion, eyebrow=0, eyes=0, mouth=0, path=None, log=print):
@@ -922,7 +1006,9 @@ def main(argv=None):
     ap.add_argument("--eyebrow", type=int, default=0, help="для set: номер шаблона бровей")
     ap.add_argument("--eyes", type=int, default=0, help="для set: номер шаблона глаз")
     ap.add_argument("--mouth", type=int, default=0, help="для set: номер шаблона рта")
-    ap.add_argument("--model", default="qwen2.5vl:7b")
+    ap.add_argument("--model", default=None, help="модель-критик (по умолчанию из critic.json, иначе qwen2.5vl:7b)")
+    ap.add_argument("--probe", action="store_true", help="для critic: перебрать способы вызова и установленные модели с «зрением», записать лучший")
+    ap.add_argument("--models", help="для critic --probe: список моделей через запятую (по умолчанию все подходящие из ollama list)")
     ap.add_argument("--cpu", action="store_true", help="модель считает на процессоре (можно при открытой Studio, но медленно)")
     ap.add_argument("--redo", action="store_true", help="переснять уже снятые картинки")
     ap.add_argument("--accept-low", action="store_true", help="записать и неуверенные результаты (по умолчанию они остаются null)")
@@ -937,7 +1023,11 @@ def main(argv=None):
     if a.action == "diagnose":
         with AniClient(a.host, a.port, timeout=90) as c:
             return cmd_diagnose(c, a.char)
+    cfg_model = load_critic_cfg().get("model")
+    a.model = a.model or cfg_model or "qwen2.5vl:7b"
     if a.action == "critic":
+        if a.probe:
+            return cmd_probe(a.model, [m.strip() for m in a.models.split(",")] if a.models else None, a.cpu)
         return cmd_critic(a.model, a.cpu)
     if a.action == "verify":
         with AniClient(a.host, a.port, timeout=90) as c:
