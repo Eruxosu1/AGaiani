@@ -10,6 +10,9 @@ Studio и модель-критик (qwen2.5vl:7b в Ollama) работают п
     python -m tools.brain.calibrate diagnose    # (Studio открыта) ПЕРВЫМ ДЕЛОМ: найти режим съёмки, в котором лицо реагирует на шаблоны
     python -m tools.brain.calibrate status      # где остановились и что делать дальше
     python -m tools.brain.calibrate reset       # сбросить эмоции (кроме neutral) в null перед повторной калибровкой
+    python -m tools.brain.calibrate set happy --eyes 3 --mouth 5   # назначить эмоцию вручную по листу parts_sheet_*.jpg
+    python -m tools.brain.calibrate verify      # (Studio открыта) лицо для каждой заданной эмоции на одном листе
+    python -m tools.brain.calibrate critic      # проверить Ollama и модель-критик (версия, модель, видеопамять, зрение, различение лиц)
     (при повторе добавьте --redo к capture, чтобы переснять уже снятые картинки)
 
 parts: крупный план лица для каждого шаблона по отдельности (остальное нейтрально); модель оценивает эмоции 0..10.
@@ -41,11 +44,11 @@ PARTS = ("eyebrow", "eyes", "mouth")
 STATE_KEY = {"eyebrow": "eyebrow_ptn", "eyes": "eyes_ptn", "mouth": "mouth_ptn"}
 BG = (190, 190, 190)
 
-PROMPT = """You see a close-up of a 3D female character's face. Rate how strongly the face shows each emotion, from 0 (not at all) to 10 (extremely). Judge only what is visible: eyebrows, eyes and mouth.
-Emotions: happy (clearly smiling: mouth corners raised, or happy closed eyes), sad (mouth corners down, drooping eyes), angry (frown, glaring), surprised (wide eyes, small round open mouth), thinking (puzzled, pondering, eyes looking aside), shy (embarrassed, bashful, averted eyes), sleepy (tired, eyes half closed), neutral (calm, ordinary face).
-Rules: a tongue sticking out, a wide open talking mouth or a single winking eye is NOT automatically happy; give happy only if the face really looks cheerful. Rate neutral high for an ordinary calm face. Be strict: most faces deserve low scores for most emotions.
-Reply with ONE JSON object only, exactly in this form: {"happy":0,"sad":0,"angry":0,"surprised":0,"thinking":0,"shy":0,"sleepy":0,"neutral":0}"""
-
+PAIR_PROMPT = """Two close-ups of the same 3D female character's face. The LEFT image is the neutral reference. The RIGHT image is a test face with a changed expression. Describe ONLY the RIGHT face by comparing it with the left one.
+Choose the ONE label that fits the right face best: happy, sad, angry, surprised, thinking, shy, sleepy, neutral, other.
+Use "neutral" only if the right face looks the same as the left. Use "other" for odd or playful faces that fit none of the emotions (for example a tongue sticking out or a pout).
+Also rate the intensity from 0 to 10 (how clear the expression is) and describe the mouth and eyes.
+Reply with ONE JSON object only, exactly in this form: {"label": "happy", "intensity": 7, "mouth": "closed|open|tongue", "eyes": "open|half|closed|wink"}"""
 
 def cal_dir(base=None):
     return base or os.path.join(shoot.ROOT, "renders", "calibration")
@@ -319,12 +322,14 @@ def diagnose(client, char, out_dir, base=None, modes=None, frame=(720, 1280), se
     return choice
 
 
-def capture_parts(client, char, out_dir, limits=None, frame=(720, 1280), settle=0.4, dup_thr=0.15, dup_run=3, vis_thr=0.5,
-                  redo=False, log=print, shooter=None):
+def capture_parts(client, char, out_dir, limits=None, frame=(720, 1280), settle=0.4, dup_thr=0.15, dup_run=6, vis_thr=0.5,
+                  redo=False, log=print, shooter=None, known_counts=None):
     """Снимает по одному шаблону каждой части лица (остальное нейтрально). Анимация заморожена. Конец списка находится по картинкам:
     три подряд снимка, неотличимых от уже снятых той же части, значит шаблоны кончились (игра принимает любые номера и повторяет
     последний или идёт по кругу). Часть, ни один шаблон которой не меняет картинку заметно (брови под чёлкой), считается невидимой."""
+    known = known_counts or {}                           # число шаблонов, которое сообщила игра (для глаз): без остановки по картинкам
     lim = {"eyebrow": 60, "eyes": 60, "mouth": 120, **(limits or {})}
+    lim.update({k: v for k, v in known.items() if v})
     os.makedirs(os.path.join(out_dir, "_work"), exist_ok=True)
     work = os.path.join(out_dir, "_work")
     shot = shooter.shoot if shooter else (lambda expr, f: shoot_face(client, char, expr, f, work, frame, settle))
@@ -355,14 +360,17 @@ def capture_parts(client, char, out_dir, limits=None, frame=(720, 1280), settle=
                 entries.append({"id": f"{part}_{p}", **expr, "file": os.path.basename(f), "delta": round(delta, 2), "dup": is_dup})
                 seen.append(g)
                 max_delta = max(max_delta, delta)
-                if dups >= dup_run:
+                if dups >= dup_run and part not in known:
                     break
-            if dups >= dup_run:                              # хвост из повторов не нужен
-                entries = entries[:-dup_run]
-            entries = [e for e in entries if not (e["dup"] and e["delta"] < dup_thr)]      # одинаковые с нейтральным тоже
-            visible = max_delta >= vis_thr
+            if part in known:                                # игра назвала число шаблонов: берём все (глаза отличаются мелкими деталями век)
+                visible = True
+            else:
+                if dups >= dup_run:                          # хвост из повторов не нужен
+                    entries = entries[:-dup_run]
+                entries = [e for e in entries if not (e["dup"] and e["delta"] < dup_thr)]  # одинаковые с нейтральным тоже
+                visible = max_delta >= vis_thr
             info[part] = {"count": len(entries) + 1, "visible": visible, "max_delta": round(max_delta, 2)}
-            log(f"  {part}: шаблонов {len(entries) + 1}, {'виден' if visible else 'НЕ ВИДЕН на лице (скрыт волосами или не меняет картинку)'} (наибольшее отличие {max_delta:.1f})")
+            log(f"  {part}: шаблонов {len(entries) + 1}{' (число сообщила игра)' if part in known else ''}, {'виден' if visible else 'НЕ ВИДЕН на лице (скрыт волосами или не меняет картинку)'} (наибольшее отличие {max_delta:.1f} %)")
             if visible:
                 manifest += [{k: v for k, v in e.items() if k != "dup"} for e in entries]
     finally:
@@ -400,8 +408,25 @@ def capture(client, char, jobs, out_dir, frame=(720, 1280), settle=0.4, redo=Fal
 
 # ---------------------------------------------------------------- модель-критик
 def parse_scores(text):
+    """Ответ критика -> оценки по эмоциям. Понимает два вида: выбор метки {"label", "intensity"} (основной) и таблицу оценок."""
     d = director.extract_json(text)
     out = {}
+    if "label" in d:
+        label = str(d.get("label", "")).strip().lower()
+        try:
+            inten = max(0.0, min(10.0, float(d.get("intensity", 5))))
+        except (TypeError, ValueError):
+            inten = 5.0
+        out = {k: 0.0 for k in RATE_KEYS}
+        if label == "neutral":
+            out["neutral"] = 10.0
+        elif label in out:
+            out[label] = inten
+        out["_label"] = label if label in RATE_KEYS or label == "other" else "other"
+        for k in ("mouth", "eyes"):
+            if d.get(k) is not None:
+                out["_" + k] = str(d[k])
+        return out
     for k in RATE_KEYS:
         v = d.get(k, 0)
         try:
@@ -411,31 +436,67 @@ def parse_scores(text):
     return out
 
 
-def ollama_vision_backend(model="qwen2.5vl:7b", url="http://127.0.0.1:11434/api/generate", timeout=300, cpu=False):
-    """Функция путь_к_картинке -> текст ответа модели. cpu=True: считать на процессоре (когда видеокарту занимает Studio)."""
-    def call(path):
+OLLAMA_URL = "http://127.0.0.1:11434"
+
+
+def ollama_get(path, base_url=OLLAMA_URL, timeout=10):
+    with urllib.request.urlopen(base_url + path, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def ollama_ask(model="qwen2.5vl:7b", base_url=OLLAMA_URL, timeout=300, cpu=False):
+    """Функция (путь_к_картинке, запрос) -> текст ответа модели. cpu=True: считать на процессоре (когда видеокарту занимает Studio)."""
+    def ask(path, prompt):
         with open(path, "rb") as f:
             img = base64.b64encode(f.read()).decode("ascii")
         opts = {"temperature": 0}
         if cpu:
             opts["num_gpu"] = 0
-        body = json.dumps({"model": model, "prompt": PROMPT, "images": [img], "stream": False, "format": "json",
+        body = json.dumps({"model": model, "prompt": prompt, "images": [img], "stream": False, "format": "json",
                            "options": opts, "keep_alive": "10m"}).encode()
-        req = urllib.request.Request(url, body, {"Content-Type": "application/json"})
+        req = urllib.request.Request(base_url + "/api/generate", body, {"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read().decode("utf-8"))["response"]
-    return call
+    return ask
 
 
-def judge(manifest, folder, scores_path, backend, retries=2, log=print):
-    """Оценивает каждую картинку манифеста; результат дописывается в файл (можно прерывать и продолжать)."""
+def ollama_vision_backend(model="qwen2.5vl:7b", url=None, timeout=300, cpu=False, prompt=None):
+    """Функция путь_к_картинке -> текст ответа модели (запрос по умолчанию: сравнение с нейтральным лицом)."""
+    prompt = prompt or PAIR_PROMPT
+    base_url = (url or OLLAMA_URL + "/api/generate").rsplit("/api/", 1)[0]
+    ask = ollama_ask(model, base_url, timeout, cpu)
+    return lambda path: ask(path, prompt)
+
+
+def make_pair(ref_path, test_path, out_path, side=384):
+    """Слева нейтральное лицо (эталон), справа проверяемое: модель сравнивает, а не оценивает вслепую."""
+    a = Image.open(ref_path).convert("RGB").resize((side, side))
+    b = Image.open(test_path).convert("RGB").resize((side, side))
+    im = Image.new("RGB", (side * 2 + 6, side), (255, 255, 255))
+    im.paste(a, (0, 0))
+    im.paste(b, (side + 6, 0))
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    im.save(out_path, quality=92)
+    return out_path
+
+
+def judge(manifest, folder, scores_path, backend, retries=2, log=print, reference=None):
+    """Оценивает каждую картинку манифеста; результат дописывается в файл (можно прерывать и продолжать).
+    reference: путь к нейтральному лицу; тогда критик видит пару (эталон слева, проверяемое справа)."""
     scores = load_json(scores_path, {})
     todo = [m for m in manifest if m["id"] not in scores]
     for i, m in enumerate(todo, 1):
+        if reference and m["id"] == "base":                 # сам эталон по определению нейтральный
+            scores[m["id"]] = {**{k: 0.0 for k in RATE_KEYS}, "neutral": 10.0, "_label": "neutral"}
+            save_json(scores_path, scores)
+            continue
         err = None
+        src = os.path.join(folder, m["file"])
+        if reference:
+            src = make_pair(reference, src, os.path.join(folder, "_pairs", m["id"] + ".jpg"))
         for _ in range(retries + 1):
             try:
-                scores[m["id"]] = parse_scores(backend(os.path.join(folder, m["file"])))
+                scores[m["id"]] = parse_scores(backend(src))
                 err = None
                 break
             except director.ScriptError as e:
@@ -447,6 +508,31 @@ def judge(manifest, folder, scores_path, backend, retries=2, log=print):
         if i % 5 == 0 or i == len(todo):
             log(f"  оценено {i} из {len(todo)}")
     return scores
+
+
+def parts_sheets(manifest, folder, out_dir, cols=8, tile=170):
+    """Листы со всеми снятыми шаблонами (по одному на часть лица): подпись часть, номер, доля изменившихся пикселей.
+    Их можно просто прислать: по листу видно, какой номер что делает. Возвращает список путей."""
+    base = next((m for m in manifest if m["id"] == "base"), None)
+    paths = []
+    for part in PARTS:
+        items = [m for m in manifest if m["id"].startswith(part + "_")]
+        if not items:
+            continue
+        tiles = ([("base", os.path.join(folder, base["file"]))] if base else []) + \
+                [(f"{part} {m[part]} ({m.get('delta', 0):.1f}%)", os.path.join(folder, m["file"])) for m in items]
+        rows = (len(tiles) + cols - 1) // cols
+        sheet = Image.new("RGB", (cols * tile, rows * (tile + 14)), (235, 235, 235))
+        d = ImageDraw.Draw(sheet)
+        for k, (label, f) in enumerate(tiles):
+            x, y = (k % cols) * tile, (k // cols) * (tile + 14)
+            d.text((x + 3, y + 1), label, fill=(0, 0, 0))
+            if os.path.exists(f):
+                sheet.paste(Image.open(f).convert("RGB").resize((tile, tile)), (x, y + 14))
+        p = os.path.join(out_dir, f"parts_sheet_{part}.jpg")
+        sheet.save(p, quality=88)
+        paths.append(p)
+    return paths
 
 
 # ---------------------------------------------------------------- выбор сочетаний
@@ -585,7 +671,12 @@ def cmd_capture(stage, client, char=None, base=None, redo=False, log=print):
     shooter.prepare()
     invalidate(stage, base)
     if stage == "parts":
-        manifest, info = capture_parts(client, char, sp["dir"], redo=redo, log=log, shooter=shooter,
+        known = {}
+        try:                                                 # игра сообщает только число шаблонов глаз; у бровей и рта конец ищется по картинкам
+            known["eyes"] = int(client.call("invoke", path=f"chactrl:{char}", method="GetEyesPtnNum"))
+        except (BridgeError, TypeError, ValueError):
+            pass
+        manifest, info = capture_parts(client, char, sp["dir"], redo=redo, log=log, shooter=shooter, known_counts=known,
                                        dup_thr=max(0.15, mode.get("dup_thr", 0.15)), vis_thr=max(0.5, mode.get("vis_thr", 0.5)))
         save_json(os.path.join(sp["base"], "counts.json"), info)
         if not any(v["visible"] for v in info.values()):
@@ -604,6 +695,9 @@ def cmd_capture(stage, client, char=None, base=None, redo=False, log=print):
         log(f"Сочетаний для проверки: {len(jobs)}")
         manifest = capture(client, char, jobs, sp["dir"], redo=redo, log=log, shooter=shooter)
     save_json(sp["manifest"], manifest)
+    if stage == "parts":
+        sheets = parts_sheets(manifest, sp["dir"], sp["base"])
+        log("Листы со всеми шаблонами (их можно прислать для выбора на глаз):\n  " + "\n  ".join(sheets))
     try:                                                         # вернуть позу ожидания (калибровке она больше не нужна)
         client.set_anim(char, *executor.resolve_clip(anims, "idle")["anim"])
     except BridgeError:
@@ -626,7 +720,8 @@ def cmd_judge(stage, backend, base=None, log=print, emotions_path=None, accept_l
     manifest = load_json(sp["manifest"])
     if not manifest:
         raise SystemExit(f"нет {sp['manifest']}: сначала capture {stage}")
-    scores = judge(manifest, sp["dir"], sp["scores"], backend, log=log)
+    ref = os.path.join(sp["dir"], "base.jpg")
+    scores = judge(manifest, sp["dir"], sp["scores"], backend, log=log, reference=ref if os.path.exists(ref) else None)
     if stage == "parts":
         log("\nГотово. Откройте Studio с Main и выполните:\n  python -m tools.brain.calibrate capture combos")
         return scores
@@ -641,6 +736,156 @@ def cmd_judge(stage, backend, base=None, log=print, emotions_path=None, accept_l
         log(f"  {e}: брови {v['eyebrow']}, глаза {v['eyes']}, рот {v['mouth']}  (оценка {v['score']}, отрыв {v['margin']}) {mark}")
     log(f"Лист для проверки глазами (пришлите его): {sheet}")
     return result
+
+
+def _shape_image(path, kind, color, n=1):
+    im = Image.new("RGB", (256, 256), (255, 255, 255))
+    d = ImageDraw.Draw(im)
+    for i in range(n):
+        x = 30 + i * (200 // max(1, n))
+        box = [x, 80, x + (60 if n > 1 else 140), 80 + (60 if n > 1 else 140)]
+        (d.ellipse if kind == "circle" else d.rectangle)(box, fill=color)
+    im.save(path)
+    return path
+
+
+def critic_selftest(ask, work_dir, parts_dir=None, log=print):
+    """Видит ли модель картинки и различает ли лица: простые фигуры (цвет, число), затем пара «нейтральное лицо - лицо с наибольшим
+    отличием» из уже снятых снимков parts (если есть). ask(путь, запрос) -> текст. Возвращает словарь итогов."""
+    os.makedirs(work_dir, exist_ok=True)
+    checks = [
+        ("красный круг: цвет", _shape_image(os.path.join(work_dir, "t1.png"), "circle", (220, 20, 20)), "What color is the shape? Answer with one word.", "red"),
+        ("синий квадрат: цвет", _shape_image(os.path.join(work_dir, "t2.png"), "rect", (20, 40, 220)), "What color is the shape? Answer with one word.", "blue"),
+        ("три круга: число", _shape_image(os.path.join(work_dir, "t3.png"), "circle", (20, 160, 40), 3), "How many shapes are in the image? Answer with a digit.", "3"),
+    ]
+    ok = 0
+    answers = []
+    for name, path, prompt, want in checks:
+        try:
+            ans = str(ask(path, prompt)).strip().lower()
+        except Exception as e:                                  # сервер или модель недоступны
+            log(f"  {name}: ошибка запроса ({e})")
+            continue
+        answers.append(ans)
+        good = want in ans
+        ok += good
+        log(f"  {name}: ответ {ans[:40]!r} {'верно' if good else 'НЕВЕРНО'}")
+    res = {"shapes_ok": ok, "shapes_total": len(checks), "vision": ok >= 2 and len(set(answers)) > 1}
+    # лица: нужны снимки parts
+    res["faces"] = None
+    if parts_dir and os.path.exists(os.path.join(parts_dir, "base.jpg")):
+        man = load_json(os.path.join(os.path.dirname(parts_dir.rstrip("\\/")), "parts_manifest.json"), [])
+        strongest = max((m for m in man if m["id"] != "base" and m.get("delta") is not None), key=lambda m: m["delta"], default=None)
+        if strongest:
+            base = os.path.join(parts_dir, "base.jpg")
+            same = make_pair(base, base, os.path.join(work_dir, "pair_same.jpg"))
+            diff = make_pair(base, os.path.join(parts_dir, strongest["file"]), os.path.join(work_dir, "pair_diff.jpg"))
+            try:
+                s_same = parse_scores(ask(same, PAIR_PROMPT))
+                s_diff = parse_scores(ask(diff, PAIR_PROMPT))
+                res["faces"] = {"same": s_same.get("_label"), "strongest": strongest["id"], "diff": s_diff.get("_label"),
+                                "discriminates": s_same.get("_label") == "neutral" and s_diff.get("_label") not in (None, "neutral")}
+                log(f"  лица: одинаковая пара -> {s_same.get('_label')}, {strongest['id']} (самое сильное отличие) -> {s_diff.get('_label')} "
+                    f"{'различает' if res['faces']['discriminates'] else 'НЕ РАЗЛИЧАЕТ'}")
+            except (director.ScriptError, Exception) as e:
+                log(f"  лица: ошибка ({e})")
+    return res
+
+
+def cmd_critic(model="qwen2.5vl:7b", cpu=False, base=None, base_url=OLLAMA_URL, get=None, ask=None, log=print):
+    """Проверка критика: версия Ollama, список моделей, видеопамять, зрение модели, различение лиц. Studio не нужна."""
+    get = get or (lambda p: ollama_get(p, base_url))
+    try:
+        ver = get("/api/version").get("version")
+        tags = get("/api/tags").get("models", [])
+    except Exception as e:
+        raise SystemExit(f"Ollama не отвечает ({e}): запустите Ollama (приложение или ollama serve)")
+    names = [m.get("name") for m in tags]
+    log(f"Ollama {ver}. Модели: {', '.join(names) if names else 'нет ни одной'}")
+    if model not in names and (model + ":latest") not in names:
+        raise SystemExit(f"Модели {model} нет в Ollama (после переустановки её нужно загрузить заново): ollama pull {model}")
+    det = next((m.get("details", {}) for m in tags if m.get("name") == model), {})
+    log(f"Модель {model}: {det.get('parameter_size', '?')}, квантование {det.get('quantization_level', '?')}, семейство {det.get('family', '?')}")
+    ask = ask or ollama_ask(model, base_url, cpu=cpu)
+    work = os.path.join(cal_dir(base), "critic_test")
+    t0 = time.time()
+    res = critic_selftest(ask, work, os.path.join(cal_dir(base), "parts"), log=log)
+    res["seconds"] = round(time.time() - t0, 1)
+    try:
+        ps = get("/api/ps").get("models", [])
+        m = next((x for x in ps if x.get("name") == model), None)
+        if m and m.get("size"):
+            frac = 100.0 * m.get("size_vram", 0) / m["size"]
+            res["vram_percent"] = round(frac)
+            log(f"Модель в видеопамяти: {frac:.0f} % ({'на видеокарте' if frac > 90 else 'частично или целиком на процессоре: оценка будет медленной'})")
+    except Exception:
+        pass
+    verdict = []
+    if not res["vision"]:
+        verdict.append("модель НЕ видит картинки как надо (простые фигуры определены неверно): переустановите модель (ollama pull) или обновите Ollama")
+    if res["faces"] and not res["faces"]["discriminates"]:
+        verdict.append("модель не различает нейтральное лицо и лицо с наибольшим отличием: оценке доверять нельзя, выбирайте шаблоны по листам parts_sheet_*.jpg")
+    log("\nИтог: " + ("; ".join(verdict) if verdict else "критик в порядке (видит картинки" + (", различает лица)" if res["faces"] else "; лица не проверялись: нет снимков parts)")))
+    res["ok"] = not verdict
+    return res
+
+
+def cmd_set(emotion, eyebrow=0, eyes=0, mouth=0, path=None, log=print):
+    """Назначает эмоции номера шаблонов вручную (например по листу parts_sheet_*.jpg). Имя эмоции любое, кроме neutral."""
+    if emotion == "neutral":
+        raise SystemExit("neutral задан (0/0/0) и не меняется")
+    if not emotion or emotion.startswith("_"):
+        raise SystemExit("нужно имя эмоции, например: python -m tools.brain.calibrate set happy --eyes 3 --mouth 5")
+    for name, v in (("eyebrow", eyebrow), ("eyes", eyes), ("mouth", mouth)):
+        if not isinstance(v, int) or v < 0:
+            raise SystemExit(f"{name}: нужен номер шаблона (целое число не меньше 0), получено {v!r}")
+    path = path or executor.EMOTIONS_PATH
+    d = load_json(path, {})
+    d[emotion] = {"eyebrow": eyebrow, "eyes": eyes, "mouth": mouth, "confidence": "manual", "score": None, "margin": None}
+    save_json(path, d)
+    log(f"{emotion}: брови {eyebrow}, глаза {eyes}, рот {mouth} (назначено вручную). Проверить на лице: python -m tools.brain.calibrate verify")
+    return d[emotion]
+
+
+def verify_sheet(entries, folder, out_path, side=256):
+    """Лист: лицо для каждой эмоции (имя и номера шаблонов латиницей)."""
+    sheet = Image.new("RGB", (side * max(1, len(entries)), side + 16), (235, 235, 235))
+    d = ImageDraw.Draw(sheet)
+    for k, (label, f) in enumerate(entries):
+        d.text((k * side + 4, 2), label, fill=(0, 0, 0))
+        if f and os.path.exists(os.path.join(folder, f)):
+            sheet.paste(Image.open(os.path.join(folder, f)).convert("RGB").resize((side, side)), (k * side, 16))
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    sheet.save(out_path, quality=90)
+    return out_path
+
+
+def cmd_verify(client, char=None, base=None, path=None, log=print):
+    """Снимает лицо для каждой эмоции из character/emotions.json (кроме ещё не заданных) и собирает лист (Studio открыта)."""
+    chars = client.list_chars()
+    if not chars:
+        raise SystemExit("В сцене Studio нет персонажей: загрузите Main.")
+    char = char if char is not None else chars[0]["key"]
+    emo = executor.load_emotions(path) if path else executor.load_emotions()
+    jobs = [{"id": "emo_neutral", "eyebrow": 0, "eyes": 0, "mouth": 0}]
+    for name, v in emo.items():
+        if name != "neutral" and all(v.get(k) is not None for k in PARTS):
+            jobs.append({"id": f"emo_{name}", "eyebrow": v["eyebrow"], "eyes": v["eyes"], "mouth": v["mouth"]})
+    if len(jobs) == 1:
+        raise SystemExit("в emotions.json нет заданных эмоций: назначьте set или выполните калибровку")
+    folder = os.path.join(cal_dir(base), "verify")
+    mode = load_mode(base)
+    shooter = FaceShooter(client, char, executor.load_anims(), mode["mode"], os.path.join(folder, "_work"))
+    shooter.prepare()
+    manifest = capture(client, char, jobs, folder, redo=True, log=log, shooter=shooter)
+    entries = [(f"{m['id'][4:]} {m['eyebrow']}/{m['eyes']}/{m['mouth']}", m["file"]) for m in manifest]
+    out = verify_sheet(entries, folder, os.path.join(cal_dir(base), "emotions_check.jpg"))
+    try:
+        client.set_anim(char, *executor.resolve_clip(executor.load_anims(), "idle")["anim"])
+    except BridgeError:
+        pass
+    log(f"Лист для проверки (пришлите его): {out}")
+    return out
 
 
 def cmd_reset(path=None, log=print):
@@ -672,8 +917,11 @@ def cmd_status(base=None, log=print):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Калибровка эмоций лица Ани", formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
-    ap.add_argument("action", choices=["capture", "judge", "status", "reset", "diagnose"])
-    ap.add_argument("stage", nargs="?", choices=["parts", "combos"])
+    ap.add_argument("action", choices=["capture", "judge", "status", "reset", "diagnose", "set", "verify", "critic"])
+    ap.add_argument("stage", nargs="?", help="parts или combos (для capture и judge); имя эмоции (для set)")
+    ap.add_argument("--eyebrow", type=int, default=0, help="для set: номер шаблона бровей")
+    ap.add_argument("--eyes", type=int, default=0, help="для set: номер шаблона глаз")
+    ap.add_argument("--mouth", type=int, default=0, help="для set: номер шаблона рта")
     ap.add_argument("--model", default="qwen2.5vl:7b")
     ap.add_argument("--cpu", action="store_true", help="модель считает на процессоре (можно при открытой Studio, но медленно)")
     ap.add_argument("--redo", action="store_true", help="переснять уже снятые картинки")
@@ -689,7 +937,14 @@ def main(argv=None):
     if a.action == "diagnose":
         with AniClient(a.host, a.port, timeout=90) as c:
             return cmd_diagnose(c, a.char)
-    if not a.stage:
+    if a.action == "critic":
+        return cmd_critic(a.model, a.cpu)
+    if a.action == "verify":
+        with AniClient(a.host, a.port, timeout=90) as c:
+            return cmd_verify(c, a.char)
+    if a.action == "set":
+        return cmd_set(a.stage, a.eyebrow, a.eyes, a.mouth)
+    if a.stage not in ("parts", "combos"):
         ap.error("нужен этап: parts или combos")
     if a.action == "capture":
         with AniClient(a.host, a.port, timeout=90) as c:

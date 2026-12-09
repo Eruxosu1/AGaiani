@@ -345,3 +345,189 @@ def test_diagnose_prefers_the_quiet_simple_mode_when_several_work(srv, tmp_path)
     with AniClient(port=srv.port) as c:
         res = cal.cmd_diagnose(c, base=str(tmp_path), log=lambda *a: None)
     assert res["mode"] == "static_rt"                                   # idle_rt качается (шум), static_rt быстрее шаговых
+
+
+# ------------------------------------------------------------------ v6: число глаз из игры, листы, пара-критик, set и verify
+def test_known_eye_count_is_not_cut_short_by_subtle_differences(srv, tmp_path):
+    """Живой случай: шаблонов глаз 16, но различия мелкие, и остановка по повторам нашла только 3. Число из игры должно побеждать."""
+    srv.state.subtle_eyes = True
+    with AniClient(port=srv.port) as c:
+        man = cal.cmd_capture("parts", c, base=str(tmp_path), log=lambda *a: None)
+    ids = [m["id"] for m in man]
+    assert all(f"eyes_{n}" in ids for n in range(1, 16))
+    info = json.load(open(tmp_path / "counts.json", encoding="utf-8"))
+    assert info["eyes"]["count"] == 16 and info["eyes"]["visible"] is True
+
+
+def test_adaptive_stop_for_other_parts_needs_six_repeats(srv, tmp_path):
+    srv.state.clamp = True
+    with AniClient(port=srv.port) as c:
+        cal.cmd_capture("parts", c, base=str(tmp_path), log=lambda *a: None)
+    shots = [r for r in srv.state.history if r["cmd"] == "render_frame" and "frame.png" in r["path"]]
+    assert len(shots) < 1 + 15 + 6 + 19 + 6 + 8 + 6 + 10           # хвосты по шесть повторов, а не сотни снимков
+
+
+def test_parts_sheets_one_per_visible_part_with_ascii_labels(srv, tmp_path):
+    with AniClient(port=srv.port) as c:
+        cal.cmd_capture("parts", c, base=str(tmp_path), log=lambda *a: None)
+    names = sorted(p.name for p in tmp_path.glob("parts_sheet_*.jpg"))
+    assert names == ["parts_sheet_eyes.jpg", "parts_sheet_mouth.jpg"]             # брови не видны: листа нет
+    im = Image.open(tmp_path / "parts_sheet_eyes.jpg")
+    assert im.size[0] == 8 * 170 and im.size[1] >= 2 * 184
+
+
+def test_parse_scores_label_format_and_legacy_format():
+    s = cal.parse_scores('{"label": "Happy", "intensity": 8, "mouth": "open", "eyes": "closed"}')
+    assert s["happy"] == 8.0 and s["neutral"] == 0.0 and s["_label"] == "happy" and s["_mouth"] == "open"
+    n = cal.parse_scores('{"label": "neutral", "intensity": 3}')
+    assert n["neutral"] == 10.0 and sum(v for k, v in n.items() if not k.startswith("_") and k != "neutral") == 0
+    o = cal.parse_scores('{"label": "other", "intensity": 9}')
+    assert o["neutral"] == 0.0 and o["_label"] == "other"                          # язык: ни нейтрально, ни эмоция
+    assert cal.parse_scores('{"label": "ужас", "intensity": 5}')["_label"] == "other"
+    old = cal.parse_scores('{"happy": 7, "neutral": 1}')
+    assert old["happy"] == 7.0 and "_label" not in old
+
+
+def test_judge_with_reference_sends_pairs_and_marks_base_neutral(tmp_path):
+    for n in ("base", "a"):
+        Image.new("RGB", (64, 64), (100, 100, 100)).save(tmp_path / f"{n}.jpg")
+    seen = []
+
+    def backend(path):
+        seen.append(path)
+        return json.dumps({"label": "happy", "intensity": 6})
+    manifest = [{"id": "base", "file": "base.jpg"}, {"id": "a", "file": "a.jpg"}]
+    s = cal.judge(manifest, str(tmp_path), str(tmp_path / "s.json"), backend, log=lambda *a: None, reference=str(tmp_path / "base.jpg"))
+    assert s["base"]["neutral"] == 10.0 and s["a"]["happy"] == 6.0
+    assert len(seen) == 1 and os.path.basename(seen[0]) == "a.jpg" and "_pairs" in seen[0]
+    pair = Image.open(seen[0])
+    assert pair.size == (384 * 2 + 6, 384)                                         # эталон слева, проверяемое справа
+
+
+def test_set_writes_manual_entries_and_validates(tmp_path):
+    p = tmp_path / "e.json"
+    p.write_text(json.dumps({"neutral": {"eyebrow": 0, "eyes": 0, "mouth": 0}}), encoding="utf-8")
+    cal.cmd_set("happy", 0, 3, 5, str(p), log=lambda *a: None)
+    cal.cmd_set("playful", 0, 0, 13, str(p), log=lambda *a: None)                  # новое имя эмоции допустимо
+    emo = executor.load_emotions(str(p))
+    assert emo["happy"] == {"eyebrow": 0, "eyes": 3, "mouth": 5, "confidence": "manual", "score": None, "margin": None}
+    assert emo["playful"]["mouth"] == 13
+    for bad in (("neutral", 0, 0, 0), ("", 0, 0, 0), ("sad", -1, 0, 0)):
+        with pytest.raises(SystemExit):
+            cal.cmd_set(*bad, path=str(p), log=lambda *a: None)
+    script = {"say": "", "actions": [{"t": 0.0, "do": "emotion", "name": "happy"}]}
+    frames, warns = executor.build_timeline(script, 10, [0.0], emo)
+    assert frames[0][0] == {"cmd": "set_expression", "eyebrow": 0, "eyes": 3, "mouth": 5} and not warns
+
+
+def test_verify_makes_sheet_for_calibrated_emotions_only(srv, tmp_path):
+    p = tmp_path / "e.json"
+    p.write_text(json.dumps({"neutral": {"eyebrow": 0, "eyes": 0, "mouth": 0},
+                             "happy": {"eyebrow": 0, "eyes": 3, "mouth": 5}, "sad": {"eyebrow": None, "eyes": None, "mouth": None}}), encoding="utf-8")
+    with AniClient(port=srv.port) as c:
+        out = cal.cmd_verify(c, base=str(tmp_path), path=str(p), log=lambda *a: None)
+    assert os.path.exists(out)
+    assert sorted(f.name for f in (tmp_path / "verify").glob("emo_*.jpg")) == ["emo_happy.jpg", "emo_neutral.jpg"]
+    assert Image.open(out).size[0] == 2 * 256
+    emptyp = tmp_path / "empty.json"
+    emptyp.write_text(json.dumps({"neutral": {"eyebrow": 0, "eyes": 0, "mouth": 0}}), encoding="utf-8")
+    with AniClient(port=srv.port) as c:
+        with pytest.raises(SystemExit, match="нет заданных"):
+            cal.cmd_verify(c, base=str(tmp_path), path=str(emptyp), log=lambda *a: None)
+
+
+def test_cli_accepts_set_with_emotion_as_stage_and_rejects_bad_stage(monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(cal, "cmd_set", lambda *a, **k: calls.append(a))
+    cal.main(["set", "happy", "--eyes", "3", "--mouth", "5"])
+    assert calls == [("happy", 0, 3, 5)]
+    with pytest.raises(SystemExit):
+        cal.main(["capture", "nonsense"])
+
+
+# ------------------------------------------------------------------ критик: самопроверка Ollama и модели
+def _fake_get(models, version="0.9.9", ps=None):
+    def get(path):
+        if path == "/api/version":
+            return {"version": version}
+        if path == "/api/tags":
+            return {"models": models}
+        if path == "/api/ps":
+            return {"models": ps or []}
+        raise AssertionError(path)
+    return get
+
+
+MODEL = {"name": "qwen2.5vl:7b", "details": {"parameter_size": "8.3B", "quantization_level": "Q4_K_M", "family": "qwen25vl"}}
+
+
+def _good_ask(path, prompt):
+    n = os.path.basename(path)
+    if "pair_same" in n:
+        return json.dumps({"label": "neutral", "intensity": 0})
+    if "pair_diff" in n:
+        return json.dumps({"label": "other", "intensity": 8})
+    return {"t1.png": "Red", "t2.png": "blue.", "t3.png": "3"}[n]
+
+
+def _parts_dir(tmp_path):
+    d = tmp_path / "parts"
+    d.mkdir()
+    Image.new("RGB", (64, 64), (120, 120, 120)).save(d / "base.jpg")
+    Image.new("RGB", (64, 64), (200, 50, 50)).save(d / "mouth_13.jpg")
+    (tmp_path / "parts_manifest.json").write_text(json.dumps([
+        {"id": "base", "file": "base.jpg", "delta": 0.0}, {"id": "mouth_13", "file": "mouth_13.jpg", "delta": 4.1},
+        {"id": "mouth_2", "file": "mouth_2.jpg", "delta": 0.6}]), encoding="utf-8")
+
+
+def test_critic_ok_when_model_sees_shapes_and_tells_faces_apart(tmp_path):
+    _parts_dir(tmp_path)
+    lines = []
+    res = cal.cmd_critic(base=str(tmp_path), get=_fake_get([MODEL], ps=[{"name": "qwen2.5vl:7b", "size": 6e9, "size_vram": 6e9}]),
+                         ask=_good_ask, log=lines.append)
+    assert res["ok"] and res["vision"] and res["faces"]["discriminates"] and res["faces"]["strongest"] == "mouth_13"
+    text = "\n".join(lines)
+    assert "Ollama 0.9.9" in text and "Q4_K_M" in text and "на видеокарте" in text and "критик в порядке" in text
+
+
+def test_critic_reports_blind_model(tmp_path):
+    _parts_dir(tmp_path)
+    res = cal.cmd_critic(base=str(tmp_path), get=_fake_get([MODEL]), ask=lambda p, q: json.dumps({"label": "neutral", "intensity": 10}), log=lambda *a: None)
+    assert not res["ok"] and not res["vision"]
+
+
+def test_critic_reports_model_that_cannot_tell_faces_apart(tmp_path):
+    _parts_dir(tmp_path)
+
+    def ask(path, prompt):
+        if "pair" in os.path.basename(path):
+            return json.dumps({"label": "neutral", "intensity": 10})           # на всё отвечает «нейтрально» (как в первом повторном прогоне)
+        return _good_ask(path, prompt)
+    lines = []
+    res = cal.cmd_critic(base=str(tmp_path), get=_fake_get([MODEL]), ask=ask, log=lines.append)
+    assert res["vision"] and not res["faces"]["discriminates"] and not res["ok"]
+    assert any("parts_sheet" in l for l in lines)                              # подсказка: выбирать по листам
+
+
+def test_critic_without_parts_still_checks_vision(tmp_path):
+    res = cal.cmd_critic(base=str(tmp_path), get=_fake_get([MODEL]), ask=lambda p, q: {"t1.png": "red", "t2.png": "blue", "t3.png": "3"}[os.path.basename(p)],
+                         log=lambda *a: None)
+    assert res["ok"] and res["faces"] is None
+
+
+def test_critic_fails_clearly_when_ollama_down_or_model_missing(tmp_path):
+    def down(path):
+        raise OSError("connection refused")
+    with pytest.raises(SystemExit, match="Ollama не отвечает"):
+        cal.cmd_critic(base=str(tmp_path), get=down, ask=_good_ask, log=lambda *a: None)
+    with pytest.raises(SystemExit, match="ollama pull qwen2.5vl:7b"):                 # пустой список после переустановки
+        cal.cmd_critic(base=str(tmp_path), get=_fake_get([]), ask=_good_ask, log=lambda *a: None)
+    with pytest.raises(SystemExit, match="ollama pull"):
+        cal.cmd_critic(base=str(tmp_path), get=_fake_get([{"name": "qwen2.5:7b"}]), ask=_good_ask, log=lambda *a: None)
+
+
+def test_critic_warns_about_cpu_fallback(tmp_path):
+    lines = []
+    cal.cmd_critic(base=str(tmp_path), get=_fake_get([MODEL], ps=[{"name": "qwen2.5vl:7b", "size": 6e9, "size_vram": 1e9}]),
+                   ask=lambda p, q: {"t1.png": "red", "t2.png": "blue", "t3.png": "3"}[os.path.basename(p)], log=lines.append)
+    assert any("процессоре" in l for l in lines)

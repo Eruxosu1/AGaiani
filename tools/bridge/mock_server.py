@@ -22,6 +22,7 @@ class _State:
         self.limits = {"eyebrow": 8, "eyes": 16, "mouth": 20}
         self.face_ok = None           # None: лицо реагирует всегда; иначе набор режимов вида 'idle_rt', 'initial_step' (как в настоящей игре: не во всех режимах)
         self.sway = False             # True: в ожидании в реальном времени кадры различаются (голова качается)
+        self.subtle_eyes = False      # True: шаблоны глаз почти не меняют картинку (мелкие детали век): ловушка для остановки по повторам
         self.clamp = False            # True: как у настоящей игры, любые номера принимаются, а лицо повторяет последний шаблон
         self.seq = {"running": False, "done": 0, "total": 0, "error": None, "out_dir": None, "seconds": 0.0}
         self.history = []
