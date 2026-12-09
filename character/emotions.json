@@ -7,19 +7,28 @@
   "mouth": 0
  },
  "happy": {
-  "eyebrow": null,
-  "eyes": null,
-  "mouth": null
+  "eyebrow": 0,
+  "eyes": 0,
+  "mouth": 2,
+  "confidence": "ok",
+  "score": 6.0,
+  "margin": 6.0
  },
  "surprised": {
-  "eyebrow": null,
-  "eyes": null,
-  "mouth": null
+  "eyebrow": 0,
+  "eyes": 0,
+  "mouth": 10,
+  "confidence": "ok",
+  "score": 7.0,
+  "margin": 7.0
  },
  "thinking": {
-  "eyebrow": null,
-  "eyes": null,
-  "mouth": null
+  "eyebrow": 14,
+  "eyes": 1,
+  "mouth": 4,
+  "confidence": "ok",
+  "score": 4.0,
+  "margin": 4.0
  },
  "sad": {
   "eyebrow": null,
