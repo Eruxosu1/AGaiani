@@ -140,26 +140,43 @@ def test_set_stores_look_and_mouth_open_and_timeline_emits_them(tmp_path):
     assert [c["cmd"] for c in frames[5]] == ["set_expression", "set_mouth_open"]      # у plain добавок нет; set_mouth_open здесь от липсинка
 
 
-def test_hair_probe_survives_unknown_api_and_writes_report(tmp_path):
-    class Fake:
-        def list_chars(self):
+class _FakeBridge(AniClient):
+    """Настоящий AniClient (его методы и проверка аргументов), но вместо сокета заготовленные ответы. Ловит обращения к методам,
+    которых у клиента нет (так в v8 пропустил отсутствие get_member)."""
+    def __init__(self):
+        super().__init__()
+        self.calls = []
+
+    def call(self, cmd, _timeout=None, **args):
+        errs = faces.cal.protocol.validate(cmd, args)                  # как настоящий клиент: неверные аргументы отвергаются
+        if errs:
+            raise faces.cal.BridgeError("; ".join(errs))
+        self.calls.append((cmd, args))
+        if cmd == "list_chars":
             return [{"key": 0, "name": "Ani"}]
-        def introspect_path(self, path, filter=None, limit=None):
-            if path.startswith("char:"):
-                raise cal.BridgeError("нет такого пути")
+        if cmd == "introspect_path":
+            if args["path"].startswith("char:") or args["path"].startswith("static:Manager"):
+                raise faces.cal.BridgeError("нет такого пути")
             return {"members": [{"name": "ChangeHair"}, {"name": "ChangeSettingHairColor"}]}
-        def find_types(self, flt, limit=None):
-            return [{"type": "ChaListControl"}] if flt == "ChaListControl" else []
-        def get_member(self, path):
-            if path.endswith("fileHair"):
+        if cmd == "find_types":
+            return [{"name": "AIChara.ChaListControl"}] if args["filter"] == "ChaListControl" else []
+        if cmd == "get_member":
+            if args["path"].endswith("custom.hair"):
                 return {"parts": [{"id": 5}]}
-            raise cal.BridgeError("не найдено")
+            raise faces.cal.BridgeError("не найдено")
+        raise AssertionError(cmd)
+
+
+def test_hair_probe_survives_unknown_api_and_writes_report(tmp_path):
+    fake = _FakeBridge()
     lines = []
-    rep = hair.probe(Fake(), out_path=str(tmp_path / "h.json"), log=lines.append)
+    hair.probe(fake, out_path=str(tmp_path / "h.json"), log=lines.append)
     saved = json.load(open(tmp_path / "h.json", encoding="utf-8"))
-    assert saved["members"]["chactrl:0.fileHair"] == {"parts": [{"id": 5}]}
-    assert "error" in saved["members"]["chactrl:0.fileCustom.hair"] and "error" in saved["introspect"]["char:0"]
+    assert saved["members"]["chactrl:0.chaFile.custom.hair"] == {"parts": [{"id": 5}]}
+    assert "error" in saved["members"]["chactrl:0.fileHair"] and "error" in saved["introspect"]["char:0"]
+    assert any("static:Manager.Character|Instance [list]" in k for k in saved["introspect2"])
     assert any("ChangeHair" in l for l in lines)
+    assert {c for c, _ in fake.calls} <= {"list_chars", "introspect_path", "find_types", "get_member"}      # только чтение
 
 
 def test_face_sheet_crops_the_head_for_each_clip(tmp_path):
@@ -175,3 +192,16 @@ def test_face_sheet_crops_the_head_for_each_clip(tmp_path):
     sheet = face_sheet.face_sheet(["happy", "sad", "missing"], str(tmp_path), n=3, tile=64)
     assert sheet.size == (84 + 3 * 64, 2 * 66)
     assert face_sheet.face_sheet(["missing"], str(tmp_path)) is None
+
+
+def test_normalized_eye_labels_survive_a_shifted_ratio_scale():
+    """На живом скане все отношения оказались ниже, чем на тестовых полосках: прищур подписывался «closed R + half L»."""
+    real = {1: (1.0, 1.0), 2: (0.55, 0.5), 3: (0.57, 0.52), 7: (0.2, 0.15), 8: (0.2, 0.55), 11: (1.1, 1.18), 12: (0.2, 1.1), 13: (1.06, 0.15)}
+    feats = {k: {"L": l, "R": r} for k, (l, r) in real.items()}
+    faces.normalize_eye_feats(feats)
+    lab = {k: faces.eye_label(f) for k, f in feats.items()}
+    assert lab[1] == "open" and lab[2] == lab[3] == "half" and lab[7] == "closed" and lab[11] == "wide"
+    assert lab[8] == "closed L + half R" and lab[12] == "wink L" and lab[13] == "wink R"
+    flat = {k: {"L": 1.0, "R": 1.0} for k in (1, 2)}                      # нет разброса: нормировка не делит на ноль
+    faces.normalize_eye_feats(flat)
+    assert faces.eye_label(flat[1]) == "open"

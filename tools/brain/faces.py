@@ -127,17 +127,30 @@ def eye_features(g, base_g, box, mask=None, thr=100):
     return out
 
 
+def normalize_eye_feats(feats, min_range=0.15):
+    """Добавляет к признакам oL, oR: степень открытия 0 (самый закрытый шаблон сцены) .. 1 (нейтральный). Абсолютные пороги плохо
+    переносятся между снимками (проверено: на живом скане прищур выглядел как «закрыт + прищур»), а самый закрытый шаблон в
+    наборе есть всегда. Если разброс слишком мал, берутся исходные отношения."""
+    for side in ("L", "R"):
+        lo = min(min(f[side] for f in feats.values()), 1.0)
+        for f in feats.values():
+            f["o" + side] = round((f[side] - lo) / (1.0 - lo), 2) if (1.0 - lo) >= min_range else f[side]
+    return feats
+
+
 def eye_label(f):
-    l, r = f["L"], f["R"]
-    if l < 0.6 and r < 0.6:
+    """closed / wink L|R / closed + half / half / wide / open. Если есть oL, oR (степень открытия по сцене), решает она."""
+    l, r = f.get("oL", f["L"]), f.get("oR", f["R"])
+    closed_t, open_t = (0.3, 0.9) if "oL" in f else (0.6, 0.95)
+    if l < closed_t and r < closed_t:
         return "closed"
-    if l < 0.6:
-        return "wink L" if r >= 0.95 else "closed L + half R"
-    if r < 0.6:
-        return "wink R" if l >= 0.95 else "closed R + half L"
-    if l > 1.07 and r > 1.07:
+    if l < closed_t:
+        return "wink L" if r >= open_t else "closed L + half R"
+    if r < closed_t:
+        return "wink R" if l >= open_t else "closed R + half L"
+    if f["L"] > 1.07 and f["R"] > 1.07:
         return "wide"
-    if l < 0.95 and r < 0.95:
+    if l < open_t and r < open_t:
         return "half"
     return "open"
 
@@ -185,9 +198,11 @@ def _patch(g, box, size):
     return np.asarray(im, dtype=np.float32).ravel() / 255.0
 
 
-def cluster_part(ids, grays, base_g, box, k, labeler, featurer, patch_size, mask=None):
+def cluster_part(ids, grays, base_g, box, k, labeler, featurer, patch_size, mask=None, post=None):
     """ids: номера шаблонов; grays: id -> серая картинка. Возвращает (признаки, группы)."""
     feats = {i: featurer(grays[i], base_g, box, mask) for i in ids}
+    if post:
+        post(feats)
     X = np.array([_patch(grays[i], box, patch_size) for i in ids])
     lab, C = kmeans(X, k)
     clusters = []
@@ -241,7 +256,8 @@ def catalog(base=None, k_eyes=7, k_mouth=8, log=print):
     mb = region_box(base_g, list(mg.values()))
     if eb is None or mb is None:
         raise SystemExit("шаблоны не меняют картинку: проверьте снимки в " + folder)
-    ef, ec = cluster_part(eyes_ids, eg, base_g, eb, k_eyes, eye_label, eye_features, (32, 12), change_mask(base_g, list(eg.values())))
+    ef, ec = cluster_part(eyes_ids, eg, base_g, eb, k_eyes, eye_label, eye_features, (32, 12), change_mask(base_g, list(eg.values())),
+                        post=normalize_eye_feats)
     mf, mc = cluster_part(mouth_ids, mg, base_g, mb, k_mouth, mouth_label, mouth_features, (24, 16), change_mask(base_g, list(mg.values())))
     brows = sorted({m["eyebrow"] for m in have.values()})
     out = {"regions": {"eyes": eb, "mouth": mb}, "eyes": {"features": ef, "clusters": ec},
@@ -252,19 +268,21 @@ def catalog(base=None, k_eyes=7, k_mouth=8, log=print):
         return have.get(f"s_{b}_{e}_{m}")
 
     # общий обзор: строки = группы глаз, столбцы = группы рта, в клетке сочетание их типичных представителей
-    tiles, labels = [], []
-    cols = len(mc) + 1
-    tiles.append(None); labels.append("eyes \\ mouth")
-    for c in mc:
-        tiles.append(None); labels.append(f"m{c['id']} {c['label']} ({len(c['members'])})")
-    for r in ec:
-        tiles.append(None); labels.append(f"e{r['id']} {r['label']} ({len(r['members'])})")
-        for c in mc:
+    side, lab_w = 150, 130
+    ov = Image.new("RGB", (lab_w + len(mc) * side, 16 + len(ec) * side), (235, 235, 235))
+    d = ImageDraw.Draw(ov)
+    d.text((3, 3), "eyes \\ mouth", fill=(0, 0, 0))
+    for ci, c in enumerate(mc):
+        d.text((lab_w + ci * side + 3, 3), f"m{c['id']} {c['label']} ({len(c['members'])})", fill=(0, 0, 0))
+    for ri, r in enumerate(ec):
+        y = 16 + ri * side
+        d.text((3, y + 4), f"e{r['id']} {r['label']} ({len(r['members'])})", fill=(0, 0, 0))
+        d.text((3, y + 18), "eyes " + ",".join(str(m) for m in r["members"][:6]), fill=(90, 90, 90))
+        for ci, c in enumerate(mc):
             m = combo(0, r["medoid"], c["medoid"])
-            tiles.append(img(m["id"]) if m else None)
-            labels.append(f"0/{r['medoid']}/{c['medoid']}")
-    side = 150
-    ov = _grid(tiles, labels, cols, side)
+            if m:
+                ov.paste(img(m["id"]).resize((side, side)), (lab_w + ci * side, y))
+                d.text((lab_w + ci * side + 3, y + 2), f"0/{r['medoid']}/{c['medoid']}", fill=(0, 0, 0))
     path = os.path.join(cal.cal_dir(base), "catalog_overview.jpg")
     ov.save(path, quality=88)
     log(f"Обзор (пришлите): {path}")

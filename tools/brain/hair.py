@@ -16,9 +16,17 @@ from tools.bridge.client import AniClient, BridgeError
 from tools.brain import shoot
 
 OUT = os.path.join(shoot.ROOT, "renders", "calibration", "hair_probe.json")
-READ_PATHS = ["chactrl:{k}.fileHair", "chactrl:{k}.chaFile.custom.hair", "chactrl:{k}.fileCustom.hair", "chactrl:{k}.chaFile.custom.hair.parts",
-              "chactrl:{k}.fileHair.parts"]
-TYPE_FILTERS = ["ChaListControl", "ChaFileHair", "HairParts", "CategoryNo"]
+READ_PATHS = ["chactrl:{k}.chaFile.custom.hair", "chactrl:{k}.chaFile.custom.hair.parts", "chactrl:{k}.fileCustom.hair",
+              "chactrl:{k}.fileHair"]
+# второй этап: какие поля у файла причёски, где лежит список доступных причёсок (ChaListControl) и как до него добраться
+INTROSPECT_PATHS = [("chactrl:{k}.chaFile.custom.hair", None), ("static:AIChara.ChaFileHair+PartsInfo", None),
+                    ("static:AIChara.ChaListControl", "category"), ("static:AIChara.ChaListDefine+CategoryNo", "hair"),
+                    ("static:Manager.Character|Instance", "list"), ("static:Manager.Character|Instance", "chara")]
+TYPE_FILTERS = ["ChaListControl", "ChaFileHair", "CategoryNo", "Manager.Character", "ChaFileDefine+HairKind"]
+
+
+def get_member(client, path):
+    return client.call("get_member", path=path)
 
 
 def _try(fn, *a, **k):
@@ -66,9 +74,16 @@ def probe(client, out_path=OUT, log=print):
         res = _try(client.find_types, flt, limit=15)
         rep["types"][flt] = res
         log(f"типы «{flt}»: " + json.dumps(res, ensure_ascii=False)[:300])
+    rep["introspect2"] = {}
+    for tmpl, flt in INTROSPECT_PATHS:
+        path = tmpl.format(k=key)
+        res = _try(client.introspect_path, path, filter=flt, limit=200)
+        rep["introspect2"][f"{path} [{flt}]"] = res
+        names = _names(res)
+        log(f"{path} [{flt}]: " + (", ".join(names[:30]) if names else json.dumps(res, ensure_ascii=False)[:200]))
     for tmpl in READ_PATHS:
         path = tmpl.format(k=key)
-        res = _try(client.get_member, path)
+        res = _try(get_member, client, path)
         rep["members"][path] = res
         log(f"{path}: " + json.dumps(res, ensure_ascii=False)[:300])
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
