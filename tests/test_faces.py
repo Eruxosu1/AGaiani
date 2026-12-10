@@ -205,3 +205,42 @@ def test_normalized_eye_labels_survive_a_shifted_ratio_scale():
     flat = {k: {"L": 1.0, "R": 1.0} for k in (1, 2)}                      # нет разброса: нормировка не делит на ноль
     faces.normalize_eye_feats(flat)
     assert faces.eye_label(flat[1]) == "open"
+
+
+def test_hair_scan_on_mock_keeps_distinct_hairs_stops_on_repeats_and_restores(srv, tmp_path, fast):
+    base = str(tmp_path)
+    cal.save_json(cal.mode_path(base), {"mode": "static_rt", "noise": 0.0})
+    lines = []
+    with AniClient(port=srv.port) as c:
+        kept = hair.scan(c, kind=1, start=0, stop=40, base=base, wait=0, log=lines.append)
+    ids = [k["id"] for k in kept]
+    assert ids == list(range(0, 11))                                      # 0..10 разные; выше игра игнорирует: картинка не меняется
+    assert [k["now"] for k in kept] == ids                                # номер прочитан обратно из игры
+    assert srv.state.hair[1] == 3                                         # исходная причёска возвращена
+    assert any("кончились" in l for l in lines)
+    assert os.path.exists(tmp_path / "hair_sheet_kind1.jpg") and os.path.exists(tmp_path / "hair" / "scan_kind1.json")
+    assert srv.state.chars[0]["blink"] is True                            # состояние сцены восстановлено
+
+
+def test_hair_scan_stops_after_repeated_command_errors_and_still_restores(srv, tmp_path, fast, monkeypatch):
+    base = str(tmp_path)
+    cal.save_json(cal.mode_path(base), {"mode": "static_rt", "noise": 0.0})
+    calls = []
+
+    def boom(client, key, kind, hid):
+        calls.append(hid)
+        if hid != 3:                                                      # исходный номер 3 (возврат в конце) проходит
+            raise cal.BridgeError("нет такого ресурса")
+    monkeypatch.setattr(hair, "set_hair", boom)
+    with AniClient(port=srv.port) as c:
+        with pytest.raises(SystemExit) as e:
+            hair.scan(c, kind=1, start=0, stop=40, base=base, wait=0, log=lambda *a: None)
+    assert "ни один номер" in str(e.value) and calls[:3] == [0, 1, 2]
+
+
+def test_hair_set_calls_changehair_with_kind_id_and_force(srv):
+    with AniClient(port=srv.port) as c:
+        hair.set_hair(c, 0, 1, 7)
+        assert hair.hair_id(c, 0, 1) == 7
+    inv = [r for r in srv.state.history if r["cmd"] == "invoke" and r["method"] == "ChangeHair"]
+    assert inv and inv[-1]["args"] == [1, 7, True] and inv[-1]["path"] == "chactrl:0"

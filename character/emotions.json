@@ -69,5 +69,14 @@
   "confidence": "manual",
   "score": null,
   "margin": null
+ },
+ "coy": {
+  "eyebrow": 0,
+  "eyes": 10,
+  "mouth": 9,
+  "confidence": "manual",
+  "score": null,
+  "margin": null,
+  "look_neck": 3
  }
 }

@@ -3,6 +3,9 @@
 какие члены и методы для причёски есть в этой версии игры. Ничего не меняет в сцене.
 
     python -m tools.brain.hair probe          # (Studio открыта, Main в сцене) пишет renders/calibration/hair_probe.json
+    python -m tools.brain.hair scan --kind 1  # перебрать номера причёски части 1 (по HairKind: 0 сзади, 1 чёлка, 2 бока, 3 дополнительная),
+                                              # снять каждую, собрать лист hair_sheet_kind1.jpg; исходная причёска возвращается
+    python -m tools.brain.hair set 1 12       # поставить части 1 причёску номер 12 (ChangeHair(kind, id, true))
 
 Результат нужен, чтобы следующим шагом написать смену причёски и цвета (через invoke/set_member, без пересборки DLL, если
 методы окажутся доступны). Пришлите вывод в консоль и файл hair_probe.json.
@@ -11,9 +14,12 @@ import argparse
 import json
 import os
 import sys
+import time
+
+from PIL import Image, ImageDraw
 
 from tools.bridge.client import AniClient, BridgeError
-from tools.brain import shoot
+from tools.brain import autoframe, calibrate as cal, executor, shoot
 
 OUT = os.path.join(shoot.ROOT, "renders", "calibration", "hair_probe.json")
 READ_PATHS = ["chactrl:{k}.chaFile.custom.hair", "chactrl:{k}.chaFile.custom.hair.parts", "chactrl:{k}.fileCustom.hair",
@@ -59,6 +65,90 @@ def _names(res, key_hints=("name", "member", "method")):
     return sorted(set(out))
 
 
+KIND_NAMES = {0: "back", 1: "front", 2: "side", 3: "option"}     # по ChaFileDefine.HairKind; проверяется по снимкам
+
+
+def hair_id(client, key, kind):
+    return client.call("get_member", path=f"chactrl:{key}.chaFile.custom.hair.parts[{kind}].id")
+
+
+def set_hair(client, key, kind, hid):
+    """ChangeHair(kind, id, forceChange): часть причёски kind заменяется причёской номер id."""
+    return client.call("invoke", path=f"chactrl:{key}", method="ChangeHair", args=[int(kind), int(hid), True])
+
+
+def scan(client, kind=1, start=0, stop=80, base=None, wait=1.0, same_run=6, max_errors=3, log=print):
+    """Перебирает номера причёски части kind: ставит, ждёт загрузки, снимает голову крупно. Останавливается, когда игра перестаёт
+    менять картинку (same_run одинаковых подряд: номера кончились) или команда падает max_errors раз подряд. Исходные номера
+    возвращаются. Результат: renders/calibration/hair/kind<K>_<id>.jpg и лист hair_sheet_kind<K>.jpg."""
+    chars = client.list_chars()
+    if not chars:
+        raise SystemExit("В сцене Studio нет персонажей: загрузите Main.")
+    key = chars[0]["key"]
+    folder = os.path.join(cal.cal_dir(base), "hair")
+    os.makedirs(folder, exist_ok=True)
+    original = hair_id(client, key, kind)
+    log(f"Часть {kind} ({KIND_NAMES.get(kind, '?')}): сейчас причёска номер {original}. Перебираю {start}..{stop}; исходная вернётся.")
+    mode = cal.load_mode(base)
+    anims = executor.load_anims()
+    shooter = cal.FaceShooter(client, key, anims, mode["mode"], os.path.join(folder, "_work"))
+    shooter.prepare()
+    cam, cam0 = cal.fit_face_camera(client, key, os.path.join(folder, "_work"), fill=0.24)
+    kept, prev, same, errors, errs = [], None, 0, 0, []
+    zero = {"eyebrow": 0, "eyes": 0, "mouth": 0}
+    try:
+        autoframe.set_cam(client, cam)
+        client.set_blink(key, False)
+        for hid in range(start, stop + 1):
+            try:
+                set_hair(client, key, kind, hid)
+                errors = 0
+            except BridgeError as e:
+                errors += 1
+                errs.append(f"{hid}: {e}")
+                if errors >= max_errors:
+                    log(f"Команда отклонена {max_errors} раза подряд (последнее: {e}); останавливаюсь.")
+                    break
+                continue
+            time.sleep(wait)
+            f = os.path.join(folder, f"kind{kind}_{hid}.jpg")
+            _, g = shooter.shoot(zero, f)
+            if prev is not None and cal.face_delta(g, prev) < 0.1:
+                same += 1
+                if same >= same_run:
+                    log(f"{same_run} одинаковых подряд, номера, похоже, кончились на {kept[-1]['id']}.")
+                    break
+                continue                                    # дубль: в лист не берём (номер не меняет картинку)
+            same = 0
+            prev = g
+            kept.append({"id": hid, "file": os.path.basename(f), "now": hair_id(client, key, kind)})
+            if len(kept) % 10 == 0:
+                log(f"  снято {len(kept)} причёсок (номер {hid})")
+    finally:
+        try:
+            set_hair(client, key, kind, original)
+        except BridgeError as e:
+            log(f"не удалось вернуть исходную причёску {original}: {e}; верните вручную: python -m tools.brain.hair set {kind} {original}")
+        cal._restore(client, key, cam0)
+    if not kept:
+        raise SystemExit("ни один номер не дал картинку: " + ("; ".join(errs[:3]) or "проверьте Studio"))
+    side = 150
+    cols = 8
+    rows = (len(kept) + cols - 1) // cols
+    sheet = Image.new("RGB", (cols * side, rows * (side + 14)), (235, 235, 235))
+    d = ImageDraw.Draw(sheet)
+    for k, m in enumerate(kept):
+        x, y = (k % cols) * side, (k // cols) * (side + 14)
+        d.text((x + 3, y + 1), f"kind{kind} id {m['id']}", fill=(0, 0, 0))
+        sheet.paste(Image.open(os.path.join(folder, m["file"])).convert("RGB").resize((side, side)), (x, y + 14))
+    out = os.path.join(cal.cal_dir(base), f"hair_sheet_kind{kind}.jpg")
+    sheet.save(out, quality=88)
+    cal.save_json(os.path.join(folder, f"scan_kind{kind}.json"), {"kind": kind, "original": original, "kept": kept, "errors": errs[:20]})
+    log(f"Лист причёсок (пришлите): {out}")
+    log(f"Исходная причёска части {kind}: номер {original} (возвращена). Поставить другую: python -m tools.brain.hair set {kind} <номер>")
+    return kept
+
+
 def probe(client, out_path=OUT, log=print):
     chars = client.list_chars()
     if not chars:
@@ -95,13 +185,27 @@ def probe(client, out_path=OUT, log=print):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("action", choices=["probe"])
+    ap.add_argument("action", choices=["probe", "scan", "set"])
+    ap.add_argument("nums", nargs="*", type=int, help="для set: часть и номер причёски")
+    ap.add_argument("--kind", type=int, default=1)
+    ap.add_argument("--start", type=int, default=0)
+    ap.add_argument("--stop", type=int, default=80)
+    ap.add_argument("--wait", type=float, default=1.0, help="для scan: пауза после смены причёски, с")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=37201)
     a = ap.parse_args(argv)
     try:
         with AniClient(a.host, a.port, timeout=90) as c:
-            probe(c)
+            if a.action == "probe":
+                probe(c)
+            elif a.action == "scan":
+                scan(c, a.kind, a.start, a.stop, wait=a.wait)
+            else:
+                if len(a.nums) != 2:
+                    raise SystemExit("set: нужны часть и номер, например: set 1 12")
+                key = c.list_chars()[0]["key"]
+                set_hair(c, key, a.nums[0], a.nums[1])
+                print(f"часть {a.nums[0]}: теперь номер {hair_id(c, key, a.nums[0])}")
     except ConnectionRefusedError:
         raise SystemExit("Studio не отвечает: откройте Studio через Start-MO.bat, загрузите Main и повторите.")
     return 0

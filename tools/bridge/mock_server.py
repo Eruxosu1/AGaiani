@@ -18,6 +18,8 @@ class _State:
                           "anim": None}}
         self.camera = {"target": [0, 10, 0], "angle": [15, 180, 0], "distance": 25.0, "fov": 23.0}
         self.members = {}
+        self.hair = {0: 5, 1: 3, 2: 2, 3: 0}      # номера частей причёски (как parts[kind].id)
+        self.hair_valid = 10                      # номера выше игнорируются (в игре: неизвестно, худший случай)
         self.frames = 0
         self.limits = {"eyebrow": 8, "eyes": 16, "mouth": 20}
         self.face_ok = None           # None: лицо реагирует всегда; иначе набор режимов вида 'idle_rt', 'initial_step' (как в настоящей игре: не во всех режимах)
@@ -71,6 +73,9 @@ def _render_rect(st, w, h, width_units, kind="rt"):
     gm = 20 + 11 * e["mouth"]
     hy = y0 + 0.35 * (y1 - y0)
     d.rectangle([x0, y0, x1, hy], fill=(g, g, g, 255))      # «голова»: верхняя часть силуэта, габариты не меняются
+    if st.hair[1] != 3:                                        # «чёлка»: полоса у верха головы, яркость зависит от номера причёски
+        hg = 128 + 14 * (st.hair[1] - 3)
+        d.rectangle([x0, y0, x1, y0 + 0.12 * (hy - y0)], fill=(hg, hg, hg, 255))
     d.rectangle([x0 + 0.3 * (x1 - x0), y0 + 0.25 * (hy - y0), x0 + 0.7 * (x1 - x0), y0 + 0.5 * (hy - y0)], fill=(gm, gm, gm, 255))
     return im
 
@@ -135,11 +140,20 @@ def handle(st, req):
         if cmd == "list_chars":
             return [{"key": k, "name": c["name"]} for k, c in st.chars.items()]
         if cmd == "get_member":
+            import re as _re
+            hm = _re.match(r"^chactrl:\d+\.chaFile\.custom\.hair\.parts\[(\d)\]\.id$", req["path"])
+            if hm:
+                return st.hair[int(hm.group(1))]
             return st.members.get(req["path"])
         if cmd == "set_member":
             st.members[req["path"]] = req["value"]
             return True
         if cmd == "invoke":
+            if req.get("method") == "ChangeHair" and len(req.get("args") or []) == 3:
+                kind, hid, _force = req["args"]
+                if hid <= st.hair_valid:
+                    st.hair[kind] = hid
+                return None
             return 16 if req.get("method") == "GetEyesPtnNum" else None
         if cmd == "set_expression":
             c = _char(st, req)
