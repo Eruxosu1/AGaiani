@@ -32,19 +32,45 @@ def test_eye_and_mouth_labels_from_synthetic_faces():
     box = (20, 30, 108, 56)
     both_closed = np.full_like(base, 170.0)
     wink = base.copy(); wink[40:46, 30:50] = 170.0
-    half = base.copy(); half[40:43, 30:50] = 170.0; half[40:43, 78:98] = 170.0
+    half = base.copy(); half[40:41, 30:50] = 170.0; half[40:41, 78:98] = 170.0
     wide = base.copy(); wide[36:50, 28:52] = 40.0; wide[36:50, 76:100] = 40.0
-    assert faces.eye_label(faces.eye_features(base, base, box)) == "open"
-    assert faces.eye_label(faces.eye_features(both_closed, base, box)) == "closed"
-    assert faces.eye_label(faces.eye_features(wink, base, box)) == "wink L"
-    assert faces.eye_label(faces.eye_features(half, base, box)) == "half"
-    assert faces.eye_label(faces.eye_features(wide, base, box)) == "wide"
+    mask = faces.change_mask(base, [both_closed, wink, half, wide])
+    for use in (None, mask):
+        assert faces.eye_label(faces.eye_features(base, base, box, use)) == "open"
+        assert faces.eye_label(faces.eye_features(both_closed, base, box, use)) == "closed"
+        assert faces.eye_label(faces.eye_features(wink, base, box, use)) == "wink L"
+        assert faces.eye_label(faces.eye_features(half, base, box, use)) == "half"
+        assert faces.eye_label(faces.eye_features(wide, base, box, use)) == "wide"
     mbox = (40, 80, 90, 100)
     closed = base.copy(); closed[88:90, 50:80] = 120.0
     opened = base.copy(); opened[84:98, 52:78] = 60.0
     assert faces.mouth_label(faces.mouth_features(base, base, mbox)) == "same"
-    assert faces.mouth_label(faces.mouth_features(opened, base, mbox)) == "open"
-    assert faces.mouth_label(faces.mouth_features(closed, base, mbox)) in ("closed", "slightly open")
+    assert faces.mouth_label(faces.mouth_features(opened, base, mbox)) == "large"
+    assert faces.mouth_label(faces.mouth_features(closed, base, mbox)) in ("subtle", "small")
+
+
+def test_constant_dark_hair_in_the_box_does_not_hide_closed_eyes():
+    """Ошибка первой версии: чёлка в области глаз делала долю тёмного почти постоянной, все группы подписывались «open»."""
+    base = np.full((128, 128), 170.0, dtype=np.float32)
+    base[30:44, 20:108] = 30.0                       # чёлка в той же рамке, не меняется
+    base[48:54, 30:50] = 40.0
+    base[48:54, 78:98] = 40.0
+    closed = base.copy(); closed[48:54, :] = 170.0
+    box = (20, 30, 108, 60)
+    mask = faces.change_mask(base, [closed])
+    assert faces.eye_label(faces.eye_features(closed, base, box, mask)) == "closed"
+    assert faces.eye_label(faces.eye_features(closed, base, box)) != "closed"          # без маски чёлка размывает признак
+
+
+def test_labels_match_the_values_measured_on_the_real_scan():
+    real_eyes = {1: (1.0, 1.0), 2: (0.84, 0.81), 7: (0.47, 0.3), 8: (0.46, 0.83), 9: (0.84, 0.29), 11: (1.1, 1.18),
+                 12: (0.46, 1.1), 13: (1.06, 0.3), 14: (0.47, 1.12), 15: (1.05, 0.31)}
+    want = {1: "open", 2: "half", 7: "closed", 8: "closed L + half R", 9: "closed R + half L", 11: "wide", 12: "wink L", 13: "wink R",
+            14: "wink L", 15: "wink R"}
+    assert {k: faces.eye_label({"L": l, "R": r}) for k, (l, r) in real_eyes.items()} == want
+    real_mouth = {4: 2.6, 5: 3.1, 12: 4.9, 21: 4.9, 6: 6.7, 9: 6.9, 20: 6.6, 2: 11.2, 14: 12.6, 22: 12.5, 10: 23.8, 13: 28.7, 18: 24.5}
+    lab = {k: faces.mouth_label({"changed": v}) for k, v in real_mouth.items()}
+    assert lab[4] == lab[12] == "subtle" and lab[6] == lab[20] == "small" and lab[2] == lab[22] == "medium" and lab[13] == lab[18] == "large"
 
 
 def test_kmeans_is_deterministic_and_separates_obvious_groups():

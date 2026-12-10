@@ -100,48 +100,64 @@ def _crop(g, box):
     return g[y0:y1, x0:x1]
 
 
-def dark_frac(g, box, thr):
+def change_mask(base_g, imgs):
+    """Пиксели, которые хотя бы один шаблон меняет: постоянные тёмные части (чёлка, волосы у щёк) в признаки не попадают."""
+    m = np.zeros(base_g.shape, bool)
+    for g in imgs:
+        m |= np.abs(g - base_g) > LEVEL
+    return m
+
+
+def dark_frac(g, box, thr, mask=None):
     c = _crop(g, box)
-    return float((c < thr).mean()) if c.size else 0.0
+    if mask is None:
+        return float((c < thr).mean()) if c.size else 0.0
+    mm = _crop(mask, box)
+    return float(((c < thr) & mm).sum() / max(1, mm.sum()))
 
 
-def eye_features(g, base_g, box, thr=100):
-    """Видимость тёмного (радужка, ресницы) в левой и правой половине области глаз относительно нейтрального лица."""
+def eye_features(g, base_g, box, mask=None, thr=100):
+    """Тёмное (радужка, ресницы) в левой и правой половине области глаз относительно нейтрального лица, только по меняющимся
+    пикселям. Проверено на живых снимках: закрыт 0.3-0.5, прищур около 0.8, открыт 1.0, широко 1.1 и больше."""
     x0, y0, x1, y1 = box
     xm = (x0 + x1) // 2
     out = {}
     for side, b in (("L", (x0, y0, xm, y1)), ("R", (xm, y0, x1, y1))):
-        out[side] = round(dark_frac(g, b, thr) / (dark_frac(base_g, b, thr) + 1e-3), 2)
+        out[side] = round(dark_frac(g, b, thr, mask) / (dark_frac(base_g, b, thr, mask) + 1e-3), 2)
     return out
 
 
 def eye_label(f):
     l, r = f["L"], f["R"]
-    if l < 0.25 and r < 0.25:
+    if l < 0.6 and r < 0.6:
         return "closed"
-    if l < 0.25 <= r:
-        return "wink L" if r > 0.6 else "half+closed L"
-    if r < 0.25 <= l:
-        return "wink R" if l > 0.6 else "half+closed R"
-    if l < 0.75 and r < 0.75:
-        return "half"
-    if l > 1.25 and r > 1.25:
+    if l < 0.6:
+        return "wink L" if r >= 0.95 else "closed L + half R"
+    if r < 0.6:
+        return "wink R" if l >= 0.95 else "closed R + half L"
+    if l > 1.07 and r > 1.07:
         return "wide"
+    if l < 0.95 and r < 0.95:
+        return "half"
     return "open"
 
 
-def mouth_features(g, base_g, box, thr=105):
-    return {"dark": round(dark_frac(g, box, thr), 3), "changed": round(cal.face_delta(_crop(g, box), _crop(base_g, box)), 1)}
+def mouth_features(g, base_g, box, mask=None, thr=105):
+    return {"dark": round(dark_frac(g, box, thr, mask), 3), "changed": round(cal.face_delta(_crop(g, box), _crop(base_g, box)), 1)}
 
 
 def mouth_label(f):
-    if f["changed"] < 1.0:
+    """По размеру изменения относительно нейтрального рта (тёмная доля рта на этих снимках различает плохо: волосы у щёк)."""
+    c = f["changed"]
+    if c < 1.0:
         return "same"
-    if f["dark"] < 0.03:
-        return "closed"
-    if f["dark"] < 0.12:
-        return "slightly open"
-    return "open"
+    if c < 5.5:
+        return "subtle"
+    if c < 10.0:
+        return "small"
+    if c < 18.0:
+        return "medium"
+    return "large"
 
 
 def kmeans(X, k, iters=40):
@@ -169,9 +185,9 @@ def _patch(g, box, size):
     return np.asarray(im, dtype=np.float32).ravel() / 255.0
 
 
-def cluster_part(ids, grays, base_g, box, k, labeler, featurer, patch_size):
+def cluster_part(ids, grays, base_g, box, k, labeler, featurer, patch_size, mask=None):
     """ids: номера шаблонов; grays: id -> серая картинка. Возвращает (признаки, группы)."""
-    feats = {i: featurer(grays[i], base_g, box) for i in ids}
+    feats = {i: featurer(grays[i], base_g, box, mask) for i in ids}
     X = np.array([_patch(grays[i], box, patch_size) for i in ids])
     lab, C = kmeans(X, k)
     clusters = []
@@ -225,8 +241,8 @@ def catalog(base=None, k_eyes=7, k_mouth=8, log=print):
     mb = region_box(base_g, list(mg.values()))
     if eb is None or mb is None:
         raise SystemExit("шаблоны не меняют картинку: проверьте снимки в " + folder)
-    ef, ec = cluster_part(eyes_ids, eg, base_g, eb, k_eyes, eye_label, eye_features, (32, 12))
-    mf, mc = cluster_part(mouth_ids, mg, base_g, mb, k_mouth, mouth_label, mouth_features, (24, 16))
+    ef, ec = cluster_part(eyes_ids, eg, base_g, eb, k_eyes, eye_label, eye_features, (32, 12), change_mask(base_g, list(eg.values())))
+    mf, mc = cluster_part(mouth_ids, mg, base_g, mb, k_mouth, mouth_label, mouth_features, (24, 16), change_mask(base_g, list(mg.values())))
     brows = sorted({m["eyebrow"] for m in have.values()})
     out = {"regions": {"eyes": eb, "mouth": mb}, "eyes": {"features": ef, "clusters": ec},
            "mouth": {"features": mf, "clusters": mc}, "brows": brows, "scanned": len(have) - 1}
