@@ -118,9 +118,32 @@ def face_delta(a, b, level=8):
     return float(100.0 * (np.abs(a - b) > level).mean())
 
 
+EXTRA_KEYS = ("look_eyes", "look_neck", "mouth_open")
+
+
+def apply_extras(client, char, expr):
+    """Непрерывные добавки к выражению: взгляд (номера шаблонов глаз и шеи Studio) и открытие рта 0..1. Ключи опциональны;
+    если предыдущий снимок что-то менял, а этот нет, прежнее значение возвращается (взгляд запоминается при первом изменении)."""
+    if expr.get("look_eyes") is not None or expr.get("look_neck") is not None:
+        if getattr(client, "_look_base", None) is None:
+            st = client.get_state(char)
+            client._look_base = (st.get("look_eyes_ptn"), st.get("look_neck_ptn"))
+        client.set_look(char, eyes=expr.get("look_eyes"), neck=expr.get("look_neck"))
+    elif getattr(client, "_look_base", None) is not None:
+        client.set_look(char, eyes=client._look_base[0], neck=client._look_base[1])
+        client._look_base = None
+    if expr.get("mouth_open") is not None:
+        client.set_mouth_open(char, float(expr["mouth_open"]))
+        client._mouth_dirty = True
+    elif getattr(client, "_mouth_dirty", False):
+        client.set_mouth_open(char, 0.0)
+        client._mouth_dirty = False
+
+
 def shoot_face(client, char, expr, out_file, work_dir, frame=(720, 1280), settle=0.4):
     """Ставит выражение, снимает крупный план лица в out_file. Возвращает (доля персонажа в кадре, серая картинка)."""
     client.set_expression(char, eyebrow=expr["eyebrow"], eyes=expr["eyes"], mouth=expr["mouth"])
+    apply_extras(client, char, expr)
     time.sleep(settle)                                       # шаблоны лица переходят плавно
     tmp = os.path.join(work_dir, "frame.png")
     client.render_frame(tmp, frame[0], frame[1], alpha=True, downscale=2)
@@ -229,6 +252,7 @@ class FaceShooter:
         c = self.client
         c.set_anim(self.char, *self.anim)
         c.set_expression(self.char, eyebrow=expr["eyebrow"], eyes=expr["eyes"], mouth=expr["mouth"])
+        apply_extras(c, self.char, expr)
         seq = os.path.join(self.work, "seq")
         c.render_sequence(seq, self.fps, 1, preroll=max(1, int(round(self.settle * self.fps))), width=self.frame[0],
                           height=self.frame[1], downscale=2, alpha=True, poll=0.3)
@@ -914,7 +938,7 @@ def cmd_probe(model="qwen2.5vl:7b", extra_models=None, cpu=False, base=None, bas
     return top
 
 
-def cmd_set(emotion, eyebrow=0, eyes=0, mouth=0, path=None, log=print):
+def cmd_set(emotion, eyebrow=0, eyes=0, mouth=0, path=None, log=print, look_eyes=None, look_neck=None, mouth_open=None):
     """Назначает эмоции номера шаблонов вручную (например по листу parts_sheet_*.jpg). Имя эмоции любое, кроме neutral."""
     if emotion == "neutral":
         raise SystemExit("neutral задан (0/0/0) и не меняется")
@@ -923,11 +947,19 @@ def cmd_set(emotion, eyebrow=0, eyes=0, mouth=0, path=None, log=print):
     for name, v in (("eyebrow", eyebrow), ("eyes", eyes), ("mouth", mouth)):
         if not isinstance(v, int) or v < 0:
             raise SystemExit(f"{name}: нужен номер шаблона (целое число не меньше 0), получено {v!r}")
+    for name, v in (("look_eyes", look_eyes), ("look_neck", look_neck)):
+        if v is not None and (not isinstance(v, int) or v < 0):
+            raise SystemExit(f"{name}: нужен номер шаблона взгляда (целое число не меньше 0), получено {v!r}")
+    if mouth_open is not None and not 0.0 <= float(mouth_open) <= 1.0:
+        raise SystemExit(f"mouth_open: нужно число от 0 до 1, получено {mouth_open!r}")
     path = path or executor.EMOTIONS_PATH
     d = load_json(path, {})
     d[emotion] = {"eyebrow": eyebrow, "eyes": eyes, "mouth": mouth, "confidence": "manual", "score": None, "margin": None}
+    extra = {"look_eyes": look_eyes, "look_neck": look_neck, "mouth_open": None if mouth_open is None else float(mouth_open)}
+    d[emotion].update({k: v for k, v in extra.items() if v is not None})
     save_json(path, d)
-    log(f"{emotion}: брови {eyebrow}, глаза {eyes}, рот {mouth} (назначено вручную). Проверить на лице: python -m tools.brain.calibrate verify")
+    tail = "".join(f", {k} {v}" for k, v in d[emotion].items() if k in EXTRA_KEYS)
+    log(f"{emotion}: брови {eyebrow}, глаза {eyes}, рот {mouth}{tail} (назначено вручную). Проверить на лице: python -m tools.brain.calibrate verify")
     return d[emotion]
 
 
@@ -954,7 +986,8 @@ def cmd_verify(client, char=None, base=None, path=None, log=print):
     jobs = [{"id": "emo_neutral", "eyebrow": 0, "eyes": 0, "mouth": 0}]
     for name, v in emo.items():
         if name != "neutral" and all(v.get(k) is not None for k in PARTS):
-            jobs.append({"id": f"emo_{name}", "eyebrow": v["eyebrow"], "eyes": v["eyes"], "mouth": v["mouth"]})
+            jobs.append({"id": f"emo_{name}", "eyebrow": v["eyebrow"], "eyes": v["eyes"], "mouth": v["mouth"],
+                         **{k: v[k] for k in EXTRA_KEYS if v.get(k) is not None}})
     if len(jobs) == 1:
         raise SystemExit("в emotions.json нет заданных эмоций: назначьте set или выполните калибровку")
     folder = os.path.join(cal_dir(base), "verify")
@@ -962,7 +995,8 @@ def cmd_verify(client, char=None, base=None, path=None, log=print):
     shooter = FaceShooter(client, char, executor.load_anims(), mode["mode"], os.path.join(folder, "_work"))
     shooter.prepare()
     manifest = capture(client, char, jobs, folder, redo=True, log=log, shooter=shooter)
-    entries = [(f"{m['id'][4:]} {m['eyebrow']}/{m['eyes']}/{m['mouth']}", m["file"]) for m in manifest]
+    entries = [(f"{m['id'][4:]} {m['eyebrow']}/{m['eyes']}/{m['mouth']}" + "".join(f" {k[:6]}={m[k]}" for k in EXTRA_KEYS if k in m), m["file"])
+               for m in manifest]
     out = verify_sheet(entries, folder, os.path.join(cal_dir(base), "emotions_check.jpg"))
     try:
         client.set_anim(char, *executor.resolve_clip(executor.load_anims(), "idle")["anim"])
@@ -1006,6 +1040,9 @@ def main(argv=None):
     ap.add_argument("--eyebrow", type=int, default=0, help="для set: номер шаблона бровей")
     ap.add_argument("--eyes", type=int, default=0, help="для set: номер шаблона глаз")
     ap.add_argument("--mouth", type=int, default=0, help="для set: номер шаблона рта")
+    ap.add_argument("--look-eyes", type=int, default=None, help="для set: номер шаблона взгляда (глаза)")
+    ap.add_argument("--look-neck", type=int, default=None, help="для set: номер шаблона поворота головы")
+    ap.add_argument("--mouth-open", type=float, default=None, help="для set: открытие рта 0..1 поверх шаблона рта")
     ap.add_argument("--model", default=None, help="модель-критик (по умолчанию из critic.json, иначе qwen2.5vl:7b)")
     ap.add_argument("--probe", action="store_true", help="для critic: перебрать способы вызова и установленные модели с «зрением», записать лучший")
     ap.add_argument("--models", help="для critic --probe: список моделей через запятую (по умолчанию все подходящие из ollama list)")
@@ -1033,7 +1070,7 @@ def main(argv=None):
         with AniClient(a.host, a.port, timeout=90) as c:
             return cmd_verify(c, a.char)
     if a.action == "set":
-        return cmd_set(a.stage, a.eyebrow, a.eyes, a.mouth)
+        return cmd_set(a.stage, a.eyebrow, a.eyes, a.mouth, look_eyes=a.look_eyes, look_neck=a.look_neck, mouth_open=a.mouth_open)
     if a.stage not in ("parts", "combos"):
         ap.error("нужен этап: parts или combos")
     if a.action == "capture":

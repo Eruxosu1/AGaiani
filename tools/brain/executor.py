@@ -124,6 +124,11 @@ def build_timeline(script, fps, mouth, emotions, total_s=None, look=None, anims=
                 warnings.append(f"эмоция {a['name']} не откалибрована (все значения null): пропущена")
                 continue
             frames[i].append({"cmd": "set_expression", **args})
+            lk = {k[5:]: e[k] for k in ("look_eyes", "look_neck") if e.get(k) is not None}      # взгляд эмоции (необязателен)
+            if lk:
+                frames[i].append({"cmd": "set_look", **lk})
+            if e.get("mouth_open") is not None:
+                frames[i].append({"cmd": "set_mouth_open", "value": float(e["mouth_open"])})
         elif a["do"] == "gesture":
             clip = resolve_clip(anims, a["name"]) if anims else None
             if not clip or not anim_allowed(anims, *clip["anim"]):
