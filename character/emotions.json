@@ -23,9 +23,9 @@
   "margin": null
  },
  "thinking": {
-  "eyebrow": 4,
-  "eyes": 0,
-  "mouth": 21,
+  "eyebrow": 0,
+  "eyes": 2,
+  "mouth": 12,
   "confidence": "manual",
   "score": null,
   "margin": null
@@ -50,6 +50,22 @@
   "eyebrow": 0,
   "eyes": 10,
   "mouth": 9,
+  "confidence": "manual",
+  "score": null,
+  "margin": null
+ },
+ "wink": {
+  "eyebrow": 0,
+  "eyes": 13,
+  "mouth": 20,
+  "confidence": "manual",
+  "score": null,
+  "margin": null
+ },
+ "happy_closed": {
+  "eyebrow": 0,
+  "eyes": 7,
+  "mouth": 6,
   "confidence": "manual",
   "score": null,
   "margin": null
