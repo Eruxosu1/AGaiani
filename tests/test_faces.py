@@ -324,3 +324,19 @@ def test_hair_pages_split_big_lists_into_readable_sheets(tmp_path):
     outs = hair._pages(imgs, str(tmp_path), "sheet")
     assert len(outs) == 3 and outs[0].endswith("sheet_p1.jpg") and Image.open(outs[0]).size == (1200, 6 * 164)
     assert hair._pages(imgs[:5], str(tmp_path), "small") == [str(tmp_path / "small.jpg")]
+
+
+def test_hair_brows_measures_every_pattern_and_prefers_open_foreheads(srv, tmp_path, fast):
+    base = str(tmp_path)
+    cal.save_json(cal.mode_path(base), {"mode": "static_rt", "noise": 0.0})
+    srv.state.brow_hairs = {7, 59}                                         # у этих причёсок брови не закрыты
+    lines = []
+    with AniClient(port=srv.port) as c:
+        table = hair.brows(c, [1, 7, 2], kind=1, base=base, wait=0, patterns=[2, 3, 4], log=lines.append)
+    assert table[7]["strong"] == 3 and table[1]["strong"] == 0 and table[2]["strong"] == 0
+    assert table[7]["max"] > 2.0 > table[1]["max"]
+    assert srv.state.hair[1] == 3 and srv.state.chars[0]["blink"] is True
+    for h in (1, 7, 2):
+        assert os.path.exists(tmp_path / f"hair_brows_{h}.jpg")
+    assert lines[-2].strip().startswith("7") is False and any(l.strip().startswith("7:") for l in lines)      # лучшая причёска первой в итоге
+    assert os.path.exists(tmp_path / "hair" / "brows_kind1.json")

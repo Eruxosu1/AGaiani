@@ -74,12 +74,12 @@ def _render_rect(st, w, h, width_units, kind="rt"):
     gm = 20 + 11 * e["mouth"]
     hy = y0 + 0.35 * (y1 - y0)
     d.rectangle([x0, y0, x1, hy], fill=(g, g, g, 255))      # «голова»: верхняя часть силуэта, габариты не меняются
-    if e.get("eyebrow") and st.hair[1] in st.brow_hairs:               # брови видны только при «открытой» чёлке
-        bg = 20 + 15 * e["eyebrow"]
-        d.rectangle([x0 + 0.1 * (x1 - x0), y0 + 0.2 * (hy - y0), x0 + 0.9 * (x1 - x0), y0 + 0.3 * (hy - y0)], fill=(bg, bg, bg, 255))
     if st.hair[1] != 3:                                        # «чёлка»: полоса у верха головы, яркость зависит от номера причёски
         hg = {5001: 230, 5002: 250}.get(st.hair[1], 30 + 14 * st.hair[1])
         d.rectangle([x0, y0, x1, y0 + 0.12 * (hy - y0)], fill=(hg, hg, hg, 255))
+    if e.get("eyebrow") and st.hair[1] in st.brow_hairs:               # брови видны только при «открытой» чёлке (в верхней трети снимка)
+        bg = 20 + 15 * e["eyebrow"]
+        d.rectangle([x0 + 0.1 * (x1 - x0), y0 + 0.03 * (hy - y0), x0 + 0.9 * (x1 - x0), y0 + 0.10 * (hy - y0)], fill=(bg, bg, bg, 255))
     d.rectangle([x0 + 0.3 * (x1 - x0), y0 + 0.25 * (hy - y0), x0 + 0.7 * (x1 - x0), y0 + 0.5 * (hy - y0)], fill=(gm, gm, gm, 255))
     return im
 

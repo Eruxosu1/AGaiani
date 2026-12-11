@@ -7,6 +7,7 @@
                                               # снять каждую, собрать лист hair_sheet_kind1.jpg; исходная причёска возвращается
     python -m tools.brain.hair set 1 12       # поставить части 1 причёску номер 12 (ChangeHair(kind, id, true))
     python -m tools.brain.hair rank --kind 1 --category so_hair_f [--limit 30]   # оценить причёски по видимости бровей, лист лучших
+    python -m tools.brain.hair brows --kind 1 --only-ids 7,59,56,3,0   # для выбранных причёсок: ВСЕ шаблоны бровей, листы hair_brows_<id>.jpg
     python -m tools.brain.hair top --kind 1   # (Studio не нужна) таблица и лист лучших по уже снятым оценкам
     python -m tools.brain.hair list           # (плагин 0.7.0) список причёсок из игры по категориям, с модами и названиями
     python -m tools.brain.hair scan --kind 1 --category so_hair_f [--only-new]   # снять все номера категории из списка игры
@@ -169,6 +170,78 @@ def rank(client, kind=1, category="so_hair_f", base=None, wait=0.8, brows=(4, 7)
     return report(kind, base=base, top=top, log=log)
 
 
+BROW_BAND = (0.12, 0.40, 0.18, 0.82)          # верхняя часть лица на снимке (y0, y1, x0, x1 в долях): лоб, брови, глаза
+
+
+def _band(g):
+    h, w = g.shape
+    y0, y1, x0, x1 = BROW_BAND
+    return g[int(y0 * h):int(y1 * h), int(x0 * w):int(x1 * w)]
+
+
+def brows(client, ids, kind=1, base=None, wait=0.8, patterns=None, fill=0.30, log=print):
+    """Для каждой причёски из ids снимает нейтральное лицо и ВСЕ шаблоны бровей (patterns; по умолчанию те, что нашла калибровка),
+    меряет, насколько каждый шаблон меняет верх лица (доля пикселей, %). Складка на переносице видна при любой причёске, поэтому
+    оценка хорошей причёски: много шаблонов с заметным изменением. Лист на причёску: hair_brows_<id>.jpg (верх лица по шаблонам)."""
+    chars = client.list_chars()
+    if not chars:
+        raise SystemExit("В сцене Studio нет персонажей: загрузите Main.")
+    key = chars[0]["key"]
+    if patterns is None:
+        from tools.brain import faces
+        patterns = [b for b in faces.valid_ids(base)["eyebrow"] if b != 0]
+    folder = os.path.join(cal.cal_dir(base), "hair")
+    os.makedirs(folder, exist_ok=True)
+    original = hair_id(client, key, kind)
+    mode = cal.load_mode(base)
+    shooter = cal.FaceShooter(client, key, executor.load_anims(), mode["mode"], os.path.join(folder, "_work"))
+    shooter.prepare()
+    cam, cam0 = cal.fit_face_camera(client, key, os.path.join(folder, "_work"), fill=fill)
+    log(f"Причёсок {len(ids)}, шаблонов бровей {len(patterns)}: {patterns}. Около {max(1, int(len(ids) * (wait + 1.4 * (1 + len(patterns))) / 60))} мин.")
+    table = {}
+    try:
+        autoframe.set_cam(client, cam)
+        client.set_blink(key, False)
+        for hid in ids:
+            set_hair(client, key, kind, hid)
+            time.sleep(wait)
+            f0 = os.path.join(folder, f"brows_k{kind}_{hid}_b0.jpg")
+            _, g0 = shooter.shoot({"eyebrow": 0, "eyes": 0, "mouth": 0}, f0)
+            deltas, files = {}, {0: f0}
+            for b in patterns:
+                fb = os.path.join(folder, f"brows_k{kind}_{hid}_b{b}.jpg")
+                _, g = shooter.shoot({"eyebrow": b, "eyes": 0, "mouth": 0}, fb)
+                deltas[b] = round(cal.face_delta(_band(g), _band(g0)), 2)
+                files[b] = fb
+            table[hid] = {"max": max(deltas.values()), "strong": sum(v >= 2.0 for v in deltas.values()), "delta": deltas}
+            side_w, side_h, cols = 220, 100, 5
+            items = [(f"b{b} {deltas.get(b, 0):.1f}%", files[b]) for b in [0] + patterns]
+            rows_n = (len(items) + cols - 1) // cols
+            sheet = Image.new("RGB", (cols * side_w, rows_n * (side_h + 14)), (235, 235, 235))
+            d = ImageDraw.Draw(sheet)
+            y0, y1, x0, x1 = BROW_BAND
+            for k, (label, p) in enumerate(items):
+                x, y = (k % cols) * side_w, (k // cols) * (side_h + 14)
+                d.text((x + 3, y + 1), f"hair {hid} {label}", fill=(0, 0, 0))
+                im = Image.open(p).convert("RGB")
+                w, h = im.size
+                sheet.paste(im.crop((int(x0 * w), int(y0 * h), int(x1 * w), int(y1 * h))).resize((side_w, side_h)), (x, y + 14))
+            sheet.save(os.path.join(cal.cal_dir(base), f"hair_brows_{hid}.jpg"), quality=88)
+            log(f"  причёска {hid}: наибольшее изменение {table[hid]['max']:.1f} %, заметных шаблонов {table[hid]['strong']} из {len(patterns)}")
+    finally:
+        try:
+            set_hair(client, key, kind, original)
+        except BridgeError as e:
+            log(f"не удалось вернуть исходную причёску {original}: {e}; верните вручную: python -m tools.brain.hair set {kind} {original}")
+        cal._restore(client, key, cam0)
+    cal.save_json(os.path.join(cal.cal_dir(base), "hair", f"brows_kind{kind}.json"), {str(k): v for k, v in table.items()})
+    log("\nИтог (больше заметных шаблонов бровей = выразительнее эмоции):")
+    for hid, v in sorted(table.items(), key=lambda kv: (-kv[1]["strong"], -kv[1]["max"])):
+        log(f"  {hid:>10}: заметных {v['strong']:>2} из {len(patterns)}, максимум {v['max']:.1f} %")
+    log("Листы по причёскам: " + ", ".join(os.path.join(cal.cal_dir(base), f"hair_brows_{h}.jpg") for h in table))
+    return table
+
+
 def report(kind=1, base=None, top=30, log=print):
     """Таблица и лист лучших причёсок по hair/rank_kind<K>.json (Studio не нужна)."""
     folder = os.path.join(cal.cal_dir(base), "hair")
@@ -322,7 +395,7 @@ def probe(client, out_path=OUT, log=print):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("action", choices=["probe", "scan", "set", "list", "rank", "top"])
+    ap.add_argument("action", choices=["probe", "scan", "set", "list", "rank", "top", "brows"])
     ap.add_argument("--top", type=int, default=30, help="для rank/top: сколько лучших показать")
     ap.add_argument("--limit", type=int, default=None, help="для rank: оценить не больше N причёсок за запуск")
     ap.add_argument("--brows", default="4,7", help="для rank: шаблоны бровей для проверки")
@@ -346,6 +419,10 @@ def main(argv=None):
                 probe(c)
             elif a.action == "list":
                 list_hair(c)
+            elif a.action == "brows":
+                if not a.only_ids:
+                    raise SystemExit("brows: укажите причёски: brows --only-ids 7,59,56,3,0")
+                brows(c, [int(x) for x in a.only_ids.split(",")], a.kind, wait=min(a.wait, 0.8) if a.wait == 1.0 else a.wait)
             elif a.action == "rank":
                 rank(c, a.kind, a.category or "so_hair_f", wait=min(a.wait, 0.8) if a.wait == 1.0 else a.wait,
                      brows=tuple(int(x) for x in a.brows.split(",")),
