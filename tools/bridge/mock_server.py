@@ -137,6 +137,8 @@ def handle(st, req):
                 {"kind": "field", "name": "savePath", "sig": "String", "declaring": "Mock"},
                 {"kind": "field", "name": "CaptureAlphaMode", "sig": "ConfigEntry`1", "declaring": "Mock"},
                 {"kind": "method", "name": "TakeScreenshot", "sig": "Void ()", "declaring": "Mock"}]}
+        if cmd == "chalist" and getattr(st, "chalist_missing", False):
+            raise ValueError("команда chalist не реализована в плагине (в протоколе status=planned); используйте invoke/set_member")
         if cmd == "chalist":
             flt = (req.get("filter") or "").lower()
             cats = {"so_hair_f": sorted(st.hair_ids), "so_hair_b": list(range(0, 31)), "so_top": [0, 1]}

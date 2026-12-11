@@ -274,3 +274,11 @@ def test_hair_scan_by_game_list_reaches_mod_ids_and_skips_existing(srv, tmp_path
         n_shots2 = len([r for r in srv.state.history if r["cmd"] == "invoke" and r["method"] == "ChangeHair"])
     assert [k["id"] for k in first] == ids and 5001 in ids and srv.state.hair[1] == 3
     assert [k["id"] for k in again] == ids and n_shots2 - n_shots == 1        # повторно только возврат исходной причёски
+
+
+def test_old_plugin_without_chalist_gives_a_clear_message(srv):
+    srv.state.chalist_missing = True
+    with AniClient(port=srv.port) as c:
+        with pytest.raises(SystemExit) as e:
+            hair.list_hair(c, log=lambda *a: None)
+    assert "0.7.0" in str(e.value) and "build-plugin" in str(e.value)

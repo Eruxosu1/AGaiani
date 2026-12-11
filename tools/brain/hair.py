@@ -155,13 +155,18 @@ def scan(client, kind=1, start=0, stop=80, base=None, wait=1.0, same_run=6, max_
     return kept
 
 
+def chalist(client, flt="hair"):
+    """Команда плагина 0.7.0. Со старым плагином (или с Studio, запущенной до пересборки) отвечает понятным сообщением."""
+    try:
+        return client.call("chalist", filter=flt)
+    except BridgeError as e:
+        raise SystemExit(f"команда chalist недоступна ({e}). Нужен плагин 0.7.0: закройте Studio полностью, выполните "
+                         "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\build-plugin.ps1 -Deploy, затем запустите Studio через Start-MO.bat")
+
+
 def list_hair(client, base=None, log=print):
     """Список причёсок из игры (ChaListControl), вместе с модами. Нужен плагин 0.7.0 (команда chalist). Пишет hair_list.json."""
-    try:
-        rows = client.call("chalist", filter="hair")
-    except BridgeError as e:
-        raise SystemExit(f"команда chalist недоступна ({e}). Нужен плагин 0.7.0: закройте Studio и выполните "
-                         "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\build-plugin.ps1 -Deploy")
+    rows = chalist(client, "hair")
     cats = {}
     for r in rows:
         cats.setdefault(r["category"], []).append(r)
@@ -229,7 +234,7 @@ def main(argv=None):
             elif a.action == "scan":
                 ids = None
                 if a.category:
-                    rows = [r for r in c.call("chalist", filter=a.category) if r["category"] == a.category]
+                    rows = [r for r in chalist(c, a.category) if r["category"] == a.category]
                     if not rows:
                         raise SystemExit(f"категория {a.category} не найдена: выполните hair list и возьмите имя оттуда")
                     ids = sorted(r["id"] for r in rows)

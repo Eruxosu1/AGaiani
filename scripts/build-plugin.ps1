@@ -33,9 +33,12 @@ $dll = Join-Path (Get-Location) "bin\Release\net46\AniBridge.dll"
 if (-not (Test-Path -LiteralPath $dll)) { throw "AniBridge.dll not produced: $dll" }
 Write-Host "Built: $dll"
 if ($Deploy) {
+    $running = Get-Process -Name "StudioNEOV2" -ErrorAction SilentlyContinue
+    if ($running) { throw "StudioNEOV2 запущена и держит AniBridge.dll: закройте Studio полностью (проверьте диспетчер задач) и повторите команду. Сборка уже готова: $dll" }
     $dst = Join-Path $GamePath "Mods\[plugs]AniBridge\BepInEx\plugins"
     New-Item -ItemType Directory -Force -Path $dst | Out-Null
-    Copy-Item -LiteralPath $dll -Destination $dst -Force
+    try { Copy-Item -LiteralPath $dll -Destination $dst -Force -ErrorAction Stop }
+    catch { throw "Не удалось скопировать плагин ($($_.Exception.Message)). Закройте Studio и повторите." }
     Write-Host "Copied to: $dst"
     Write-Host "Next: Mod Organizer -> F5 -> tick [plugs]AniBridge (once), then start StudioNEOV2 via Mod Organizer."
 }
