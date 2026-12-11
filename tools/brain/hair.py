@@ -6,6 +6,8 @@
     python -m tools.brain.hair scan --kind 1  # перебрать номера причёски части 1 (по HairKind: 0 сзади, 1 чёлка, 2 бока, 3 дополнительная),
                                               # снять каждую, собрать лист hair_sheet_kind1.jpg; исходная причёска возвращается
     python -m tools.brain.hair set 1 12       # поставить части 1 причёску номер 12 (ChangeHair(kind, id, true))
+    python -m tools.brain.hair rank --kind 1 --category so_hair_f [--limit 30]   # оценить причёски по видимости бровей, лист лучших
+    python -m tools.brain.hair top --kind 1   # (Studio не нужна) таблица и лист лучших по уже снятым оценкам
     python -m tools.brain.hair list           # (плагин 0.7.0) список причёсок из игры по категориям, с модами и названиями
     python -m tools.brain.hair scan --kind 1 --category so_hair_f [--only-new]   # снять все номера категории из списка игры
 
@@ -79,6 +81,122 @@ def set_hair(client, key, kind, hid):
     return client.call("invoke", path=f"chactrl:{key}", method="ChangeHair", args=[int(kind), int(hid), True])
 
 
+def _pages(items, out_dir, stem, per_page=48, cols=8, side=150):
+    """items: [(подпись, путь к картинке)]. Листы по per_page штук: один лист из сотен плиток нельзя разглядеть."""
+    outs = []
+    for p in range(0, len(items), per_page):
+        chunk = items[p:p + per_page]
+        rows = (len(chunk) + cols - 1) // cols
+        sheet = Image.new("RGB", (cols * side, rows * (side + 14)), (235, 235, 235))
+        d = ImageDraw.Draw(sheet)
+        for k, (label, path) in enumerate(chunk):
+            x, y = (k % cols) * side, (k // cols) * (side + 14)
+            d.text((x + 3, y + 1), label, fill=(0, 0, 0))
+            sheet.paste(Image.open(path).convert("RGB").resize((side, side)), (x, y + 14))
+        out = os.path.join(out_dir, f"{stem}.jpg" if len(items) <= per_page else f"{stem}_p{p // per_page + 1}.jpg")
+        sheet.save(out, quality=88)
+        outs.append(out)
+    return outs
+
+
+def rank(client, kind=1, category="so_hair_f", base=None, wait=0.8, brows=(4, 7), only=None, limit=None, top=30, fill=0.30,
+         max_errors=5, log=print):
+    """Для каждой причёски категории: нейтральное лицо и шаблоны бровей brows. Оценка = наибольшая доля пикселей (%), которые
+    меняются при смене бровей: большая оценка значит, что причёска открывает брови и они играют в выражениях. Результат
+    складывается в hair/rank_kind<K>.json по мере съёмки; повторный запуск продолжает с места остановки (Ctrl+C безопасен).
+    Лист лучших: hair_top_kind<K>.jpg (слева нейтральное, справа сильнее всего меняющее брови). Исходная причёска возвращается."""
+    chars = client.list_chars()
+    if not chars:
+        raise SystemExit("В сцене Studio нет персонажей: загрузите Main.")
+    key = chars[0]["key"]
+    folder = os.path.join(cal.cal_dir(base), "hair")
+    os.makedirs(folder, exist_ok=True)
+    rows = [r for r in chalist(client, category) if r["category"] == category]
+    if not rows:
+        raise SystemExit(f"категория {category} не найдена: выполните hair list и возьмите имя оттуда")
+    names = {r["id"]: r.get("name") for r in rows}
+    ids = sorted(names)
+    if only:
+        ids = [i for i in ids if i in set(only)]
+    path = os.path.join(folder, f"rank_kind{kind}.json")
+    res = cal.load_json(path, {}) or {}
+    todo = [i for i in ids if str(i) not in res]
+    if limit:
+        todo = todo[:limit]
+    log(f"Причёсок в категории {category}: {len(ids)}, уже оценено {len(ids) - len([i for i in ids if str(i) not in res])}, "
+        f"сейчас оценю {len(todo)} (около {max(1, int(len(todo) * (wait + 1.4 * (1 + len(brows))) / 60))} мин). Ctrl+C безопасен: снятое сохраняется.")
+    original = hair_id(client, key, kind)
+    mode = cal.load_mode(base)
+    shooter = cal.FaceShooter(client, key, executor.load_anims(), mode["mode"], os.path.join(folder, "_work"))
+    shooter.prepare()
+    cam, cam0 = cal.fit_face_camera(client, key, os.path.join(folder, "_work"), fill=fill)
+    errors = 0
+    try:
+        autoframe.set_cam(client, cam)
+        client.set_blink(key, False)
+        for n, hid in enumerate(todo, 1):
+            try:
+                set_hair(client, key, kind, hid)
+                errors = 0
+            except BridgeError as e:
+                errors += 1
+                res[str(hid)] = {"error": str(e), "score": -1.0, "name": names.get(hid)}
+                if errors >= max_errors:
+                    log(f"Команда отклонена {max_errors} раз подряд (последнее: {e}); останавливаюсь.")
+                    break
+                continue
+            time.sleep(wait)
+            f0 = os.path.join(folder, f"rank_k{kind}_{hid}_b0.jpg")
+            _, g0 = shooter.shoot({"eyebrow": 0, "eyes": 0, "mouth": 0}, f0)
+            deltas, best = {}, (0.0, None)
+            for b in brows:
+                fb = os.path.join(folder, f"rank_k{kind}_{hid}_b{b}.jpg")
+                _, g = shooter.shoot({"eyebrow": b, "eyes": 0, "mouth": 0}, fb)
+                deltas[str(b)] = round(cal.face_delta(g, g0), 2)
+                if deltas[str(b)] >= best[0]:
+                    best = (deltas[str(b)], b)
+            res[str(hid)] = {"score": best[0], "best_brow": best[1], "delta": deltas, "name": names.get(hid)}
+            if n % 10 == 0:
+                cal.save_json(path, res)
+                log(f"  оценено {n} из {len(todo)}")
+    finally:
+        cal.save_json(path, res)
+        try:
+            set_hair(client, key, kind, original)
+        except BridgeError as e:
+            log(f"не удалось вернуть исходную причёску {original}: {e}; верните вручную: python -m tools.brain.hair set {kind} {original}")
+        cal._restore(client, key, cam0)
+    return report(kind, base=base, top=top, log=log)
+
+
+def report(kind=1, base=None, top=30, log=print):
+    """Таблица и лист лучших причёсок по hair/rank_kind<K>.json (Studio не нужна)."""
+    folder = os.path.join(cal.cal_dir(base), "hair")
+    res = cal.load_json(os.path.join(folder, f"rank_kind{kind}.json"), {}) or {}
+    ok = sorted(((int(k), v) for k, v in res.items() if v.get("score", -1) >= 0), key=lambda kv: -kv[1]["score"])
+    if not ok:
+        raise SystemExit("нет оценок: сначала python -m tools.brain.hair rank")
+    best = ok[:top]
+    log(f"Оценено {len(ok)} причёсок; лучшие по видимости бровей (доля меняющихся пикселей, %):")
+    for hid, v in best:
+        log(f"  {hid:>10}  {v['score']:5.2f}  брови {v['best_brow']}  {v.get('name') or ''}")
+    side, cols = 200, 3
+    rows_n = (len(best) + cols - 1) // cols
+    sheet = Image.new("RGB", (cols * 2 * side, rows_n * (side + 14)), (235, 235, 235))
+    d = ImageDraw.Draw(sheet)
+    for k, (hid, v) in enumerate(best):
+        x, y = (k % cols) * 2 * side, (k // cols) * (side + 14)
+        d.text((x + 3, y + 1), f"id {hid}  score {v['score']:.2f}  brow {v['best_brow']}", fill=(0, 0, 0))
+        for j, suffix in enumerate(("b0", f"b{v['best_brow']}")):
+            p = os.path.join(folder, f"rank_k{kind}_{hid}_{suffix}.jpg")
+            if os.path.exists(p):
+                sheet.paste(Image.open(p).convert("RGB").resize((side, side)), (x + j * side, y + 14))
+    out = os.path.join(cal.cal_dir(base), f"hair_top_kind{kind}.jpg")
+    sheet.save(out, quality=88)
+    log(f"Лист лучших (пришлите): {out}")
+    return best
+
+
 def scan(client, kind=1, start=0, stop=80, base=None, wait=1.0, same_run=6, max_errors=3, log=print, ids=None, skip_existing=False):
     """Перебирает номера причёски части kind: ставит, ждёт загрузки, снимает голову крупно. Останавливается, когда игра перестаёт
     менять картинку (same_run одинаковых подряд: номера кончились) или команда падает max_errors раз подряд. Исходные номера
@@ -138,19 +256,9 @@ def scan(client, kind=1, start=0, stop=80, base=None, wait=1.0, same_run=6, max_
         cal._restore(client, key, cam0)
     if not kept:
         raise SystemExit("ни один номер не дал картинку: " + ("; ".join(errs[:3]) or "проверьте Studio"))
-    side = 150
-    cols = 8
-    rows = (len(kept) + cols - 1) // cols
-    sheet = Image.new("RGB", (cols * side, rows * (side + 14)), (235, 235, 235))
-    d = ImageDraw.Draw(sheet)
-    for k, m in enumerate(kept):
-        x, y = (k % cols) * side, (k // cols) * (side + 14)
-        d.text((x + 3, y + 1), f"kind{kind} id {m['id']}", fill=(0, 0, 0))
-        sheet.paste(Image.open(os.path.join(folder, m["file"])).convert("RGB").resize((side, side)), (x, y + 14))
-    out = os.path.join(cal.cal_dir(base), f"hair_sheet_kind{kind}.jpg")
-    sheet.save(out, quality=88)
+    outs = _pages([(f"kind{kind} id {m['id']}", os.path.join(folder, m["file"])) for m in kept], cal.cal_dir(base), f"hair_sheet_kind{kind}")
     cal.save_json(os.path.join(folder, f"scan_kind{kind}.json"), {"kind": kind, "original": original, "kept": kept, "errors": errs[:20]})
-    log(f"Лист причёсок (пришлите): {out}")
+    log("Листы причёсок: " + ", ".join(outs) + (" (по 48 штук на лист; для выбора лучше `hair rank`)" if len(outs) > 1 else ""))
     log(f"Исходная причёска части {kind}: номер {original} (возвращена). Поставить другую: python -m tools.brain.hair set {kind} <номер>")
     return kept
 
@@ -214,7 +322,11 @@ def probe(client, out_path=OUT, log=print):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("action", choices=["probe", "scan", "set", "list"])
+    ap.add_argument("action", choices=["probe", "scan", "set", "list", "rank", "top"])
+    ap.add_argument("--top", type=int, default=30, help="для rank/top: сколько лучших показать")
+    ap.add_argument("--limit", type=int, default=None, help="для rank: оценить не больше N причёсок за запуск")
+    ap.add_argument("--brows", default="4,7", help="для rank: шаблоны бровей для проверки")
+    ap.add_argument("--only-ids", default=None, help="для rank: только эти номера через запятую")
     ap.add_argument("--category", default=None, help="для scan: категория из `hair list` (например so_hair_f): снять все её номера, включая моды")
     ap.add_argument("--only-new", action="store_true", help="для scan: пропустить номера, снимки которых уже есть")
     ap.add_argument("nums", nargs="*", type=int, help="для set: часть и номер причёски")
@@ -225,12 +337,19 @@ def main(argv=None):
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=37201)
     a = ap.parse_args(argv)
+    if a.action == "top":
+        report(a.kind, top=a.top)
+        return 0
     try:
         with AniClient(a.host, a.port, timeout=90) as c:
             if a.action == "probe":
                 probe(c)
             elif a.action == "list":
                 list_hair(c)
+            elif a.action == "rank":
+                rank(c, a.kind, a.category or "so_hair_f", wait=min(a.wait, 0.8) if a.wait == 1.0 else a.wait,
+                     brows=tuple(int(x) for x in a.brows.split(",")),
+                     only=[int(x) for x in a.only_ids.split(",")] if a.only_ids else None, limit=a.limit, top=a.top)
             elif a.action == "scan":
                 ids = None
                 if a.category:

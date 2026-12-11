@@ -282,3 +282,45 @@ def test_old_plugin_without_chalist_gives_a_clear_message(srv):
         with pytest.raises(SystemExit) as e:
             hair.list_hair(c, log=lambda *a: None)
     assert "0.7.0" in str(e.value) and "build-plugin" in str(e.value)
+
+
+def test_hair_rank_prefers_hairs_that_show_the_eyebrows_and_resumes(srv, tmp_path, fast):
+    base = str(tmp_path)
+    cal.save_json(cal.mode_path(base), {"mode": "static_rt", "noise": 0.0})
+    srv.state.brow_hairs = {1, 7, 5001}                                    # только при этих причёсках шаблоны бровей что-то меняют
+    lines = []
+    with AniClient(port=srv.port) as c:
+        best = hair.rank(c, kind=1, category="so_hair_f", base=base, wait=0, top=5, log=lines.append)
+        n1 = len([r for r in srv.state.history if r["cmd"] == "invoke" and r["method"] == "ChangeHair"])
+        hair.rank(c, kind=1, category="so_hair_f", base=base, wait=0, top=5, log=lines.append)
+        n2 = len([r for r in srv.state.history if r["cmd"] == "invoke" and r["method"] == "ChangeHair"])
+    assert {hid for hid, v in best[:3]} == {1, 7, 5001}                    # три причёски с видимыми бровями идут первыми
+    assert all(v["score"] > 0.5 for hid, v in best[:3]) and all(v["score"] < 0.3 for hid, v in best[3:])
+    assert n2 - n1 == 1                                                    # повтор: ничего не переоценивается, только возврат исходной
+    assert srv.state.hair[1] == 3 and srv.state.chars[0]["blink"] is True
+    res = json.load(open(tmp_path / "hair" / "rank_kind1.json", encoding="utf-8"))
+    assert len(res) == 13 and res["7"]["name"] == "so_hair_f 7"
+    assert os.path.exists(tmp_path / "hair_top_kind1.jpg")
+    assert any("Оценено 13 причёсок" in l for l in lines)
+
+
+def test_hair_rank_limit_and_only_ids(srv, tmp_path, fast):
+    base = str(tmp_path)
+    cal.save_json(cal.mode_path(base), {"mode": "static_rt", "noise": 0.0})
+    srv.state.brow_hairs = {2}
+    with AniClient(port=srv.port) as c:
+        hair.rank(c, kind=1, category="so_hair_f", base=base, wait=0, limit=3, log=lambda *a: None)
+        hair.rank(c, kind=1, category="so_hair_f", base=base, wait=0, only=[2, 5001], log=lambda *a: None)
+    res = json.load(open(tmp_path / "hair" / "rank_kind1.json", encoding="utf-8"))
+    assert set(res) == {"0", "1", "2", "5001"}                             # первые три по номеру, затем 2 (уже есть) и 5001
+
+
+def test_hair_pages_split_big_lists_into_readable_sheets(tmp_path):
+    imgs = []
+    for i in range(100):
+        p = tmp_path / f"i{i}.jpg"
+        Image.new("RGB", (32, 32), (i, i, i)).save(p)
+        imgs.append((f"id {i}", str(p)))
+    outs = hair._pages(imgs, str(tmp_path), "sheet")
+    assert len(outs) == 3 and outs[0].endswith("sheet_p1.jpg") and Image.open(outs[0]).size == (1200, 6 * 164)
+    assert hair._pages(imgs[:5], str(tmp_path), "small") == [str(tmp_path / "small.jpg")]

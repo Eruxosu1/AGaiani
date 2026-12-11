@@ -19,6 +19,7 @@ class _State:
         self.camera = {"target": [0, 10, 0], "angle": [15, 180, 0], "distance": 25.0, "fov": 23.0}
         self.members = {}
         self.hair = {0: 5, 1: 3, 2: 2, 3: 0}      # номера частей причёски (как parts[kind].id)
+        self.brow_hairs = set()                    # номера чёлки, при которых шаблоны бровей видны (остальные скрывают брови)
         self.hair_ids = set(range(0, 11)) | {5001, 5002}      # допустимые номера чёлки (5001, 5002 «из мода»); остальные игнорируются (худший случай)
         self.frames = 0
         self.limits = {"eyebrow": 8, "eyes": 16, "mouth": 20}
@@ -73,6 +74,9 @@ def _render_rect(st, w, h, width_units, kind="rt"):
     gm = 20 + 11 * e["mouth"]
     hy = y0 + 0.35 * (y1 - y0)
     d.rectangle([x0, y0, x1, hy], fill=(g, g, g, 255))      # «голова»: верхняя часть силуэта, габариты не меняются
+    if e.get("eyebrow") and st.hair[1] in st.brow_hairs:               # брови видны только при «открытой» чёлке
+        bg = 20 + 15 * e["eyebrow"]
+        d.rectangle([x0 + 0.1 * (x1 - x0), y0 + 0.2 * (hy - y0), x0 + 0.9 * (x1 - x0), y0 + 0.3 * (hy - y0)], fill=(bg, bg, bg, 255))
     if st.hair[1] != 3:                                        # «чёлка»: полоса у верха головы, яркость зависит от номера причёски
         hg = {5001: 230, 5002: 250}.get(st.hair[1], 30 + 14 * st.hair[1])
         d.rectangle([x0, y0, x1, y0 + 0.12 * (hy - y0)], fill=(hg, hg, hg, 255))
