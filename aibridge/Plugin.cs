@@ -21,7 +21,7 @@ namespace AniBridge
     public class AniBridgePlugin : BaseUnityPlugin
     {
         public const string Guid = "agaiani.anibridge";
-        public const string Version = "0.6.0";
+        public const string Version = "0.7.0";
         public const int Protocol = 1;
 
         ConfigEntry<int> _port;
@@ -321,6 +321,14 @@ namespace AniBridge
                         foreach (var kv in Reflect.Chars())
                             list.Add(new Dictionary<string, object> { { "key", kv.Key }, { "name", Reflect.CharName(kv.Value) }, { "type", kv.Value.GetType().Name } });
                         return Ok(id, list);
+                    }
+                    case "chalist":
+                    {
+                        NeedDirect();
+                        object chLim; int chalistLimit = 3000;
+                        if (req.TryGetValue("limit", out chLim) && chLim != null) chalistLimit = Convert.ToInt32(chLim);
+                        string chalistFilter = req.ContainsKey("filter") && req["filter"] != null ? Convert.ToString(req["filter"]) : "hair";
+                        return Ok(id, Reflect.ChaList(chalistFilter, chalistLimit));
                     }
                     case "get_member":
                         NeedDirect();

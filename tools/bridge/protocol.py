@@ -81,6 +81,11 @@ COMMANDS = {
                  "filter": _a("str", False), "limit": _a("int", False, min=1, max=2000)},
     },
     "list_chars": {"status": "core", "doc": "Персонажи в сцене Studio (ключ, имя).", "args": {}},
+    "chalist": {
+        "status": "core",
+        "doc": "Список ресурсов игры по категориям (ChaListControl): причёски, одежда и так далее, вместе с модами: [{category, category_no, id, name, info}]. filter: часть имени категории (по умолчанию hair).",
+        "args": {"filter": _a("str", False), "limit": _a("int", False, min=1, max=20000)},
+    },
     "get_member": {
         "status": "core",
         "doc": "Прочитать поле/свойство по пути, например path='chactrl:3.fileStatus.mouthPtn'.",

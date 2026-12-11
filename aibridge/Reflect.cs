@@ -337,6 +337,41 @@ namespace AniBridge
             return Convert.ChangeType(v, t, System.Globalization.CultureInfo.InvariantCulture);
         }
 
+        /// Ресурсы игры по категориям из ChaListControl (причёски, одежда...): [{category, category_no, id, name, info}].
+        /// filter: часть имени категории (hair, top, ...). Словари ResolvePath не умеет, поэтому перебор здесь.
+        public static object ChaList(string filter, int limit)
+        {
+            object ctrl = ResolvePath("static:Manager.Character|Instance.chaListCtrl");
+            if (ctrl == null) throw new Exception("chaListCtrl не найден (Manager.Character.Instance.chaListCtrl)");
+            Type catType = FindType("AIChara.ChaListDefine+CategoryNo");
+            if (catType == null) throw new Exception("тип AIChara.ChaListDefine+CategoryNo не найден");
+            var result = new List<object>();
+            foreach (string catName in Enum.GetNames(catType))
+            {
+                if (!string.IsNullOrEmpty(filter) && catName.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                IDictionary dict = null;
+                try { dict = Invoke(ctrl, "GetCategoryInfo", new List<object> { catName }) as IDictionary; } catch { }
+                if (dict == null) continue;
+                int catNo = Convert.ToInt32(Enum.Parse(catType, catName));
+                foreach (DictionaryEntry entry in dict)
+                {
+                    if (result.Count >= limit) return result;
+                    var row = new Dictionary<string, object> { { "category", catName }, { "category_no", catNo }, { "id", Convert.ToInt32(entry.Key) } };
+                    object val = entry.Value;
+                    if (val != null)
+                    {
+                        try { row["name"] = Convert.ToString(Invoke(val, "GetInfo", new List<object> { "Name" })); } catch { }
+                        var info = new Dictionary<string, object>();
+                        foreach (var fi in val.GetType().GetFields(BindingFlags.Public | BindingFlags.Instance))
+                            if (fi.FieldType.IsPrimitive || fi.FieldType == typeof(string)) { try { info[fi.Name] = fi.GetValue(val); } catch { } }
+                        row["info"] = info;
+                    }
+                    result.Add(row);
+                }
+            }
+            return result;
+        }
+
         /// Результат -> то, что умеет сериализовать MiniJson (без циклов и гигантов).
         public static object ToJsonable(object o, int depth = 0)
         {

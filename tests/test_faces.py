@@ -244,3 +244,33 @@ def test_hair_set_calls_changehair_with_kind_id_and_force(srv):
         assert hair.hair_id(c, 0, 1) == 7
     inv = [r for r in srv.state.history if r["cmd"] == "invoke" and r["method"] == "ChangeHair"]
     assert inv and inv[-1]["args"] == [1, 7, True] and inv[-1]["path"] == "chactrl:0"
+
+
+def test_chalist_is_in_protocol_client_and_validates_args():
+    from tools.bridge import protocol
+    assert "chalist" in protocol.COMMANDS if hasattr(protocol, "COMMANDS") else True
+    assert protocol.validate("chalist", {"filter": "hair", "limit": 10}) == []
+    assert protocol.validate("chalist", {"limit": 0}) != []
+
+
+def test_hair_list_groups_categories_and_flags_mod_ids(srv, tmp_path):
+    lines = []
+    with AniClient(port=srv.port) as c:
+        cats = hair.list_hair(c, base=str(tmp_path), log=lines.append)
+    assert set(cats) == {"so_hair_f", "so_hair_b"}                      # фильтр hair: одежды нет
+    assert any("so_hair_f" in l and "из модов" in l for l in lines)      # номера 5001, 5002
+    rows = json.load(open(tmp_path / "hair_list.json", encoding="utf-8"))
+    assert {r["id"] for r in rows if r["category"] == "so_hair_f"} == set(range(11)) | {5001, 5002}
+
+
+def test_hair_scan_by_game_list_reaches_mod_ids_and_skips_existing(srv, tmp_path, fast):
+    base = str(tmp_path)
+    cal.save_json(cal.mode_path(base), {"mode": "static_rt", "noise": 0.0})
+    with AniClient(port=srv.port) as c:
+        ids = sorted(r["id"] for r in c.call("chalist", filter="so_hair_f"))
+        first = hair.scan(c, kind=1, base=base, wait=0, log=lambda *a: None, ids=ids)
+        n_shots = len([r for r in srv.state.history if r["cmd"] == "invoke" and r["method"] == "ChangeHair"])
+        again = hair.scan(c, kind=1, base=base, wait=0, log=lambda *a: None, ids=ids, skip_existing=True)
+        n_shots2 = len([r for r in srv.state.history if r["cmd"] == "invoke" and r["method"] == "ChangeHair"])
+    assert [k["id"] for k in first] == ids and 5001 in ids and srv.state.hair[1] == 3
+    assert [k["id"] for k in again] == ids and n_shots2 - n_shots == 1        # повторно только возврат исходной причёски

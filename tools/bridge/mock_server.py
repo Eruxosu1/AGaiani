@@ -19,7 +19,7 @@ class _State:
         self.camera = {"target": [0, 10, 0], "angle": [15, 180, 0], "distance": 25.0, "fov": 23.0}
         self.members = {}
         self.hair = {0: 5, 1: 3, 2: 2, 3: 0}      # номера частей причёски (как parts[kind].id)
-        self.hair_valid = 10                      # номера выше игнорируются (в игре: неизвестно, худший случай)
+        self.hair_ids = set(range(0, 11)) | {5001, 5002}      # допустимые номера чёлки (5001, 5002 «из мода»); остальные игнорируются (худший случай)
         self.frames = 0
         self.limits = {"eyebrow": 8, "eyes": 16, "mouth": 20}
         self.face_ok = None           # None: лицо реагирует всегда; иначе набор режимов вида 'idle_rt', 'initial_step' (как в настоящей игре: не во всех режимах)
@@ -74,7 +74,7 @@ def _render_rect(st, w, h, width_units, kind="rt"):
     hy = y0 + 0.35 * (y1 - y0)
     d.rectangle([x0, y0, x1, hy], fill=(g, g, g, 255))      # «голова»: верхняя часть силуэта, габариты не меняются
     if st.hair[1] != 3:                                        # «чёлка»: полоса у верха головы, яркость зависит от номера причёски
-        hg = 128 + 14 * (st.hair[1] - 3)
+        hg = {5001: 230, 5002: 250}.get(st.hair[1], 30 + 14 * st.hair[1])
         d.rectangle([x0, y0, x1, y0 + 0.12 * (hy - y0)], fill=(hg, hg, hg, 255))
     d.rectangle([x0 + 0.3 * (x1 - x0), y0 + 0.25 * (hy - y0), x0 + 0.7 * (x1 - x0), y0 + 0.5 * (hy - y0)], fill=(gm, gm, gm, 255))
     return im
@@ -137,6 +137,11 @@ def handle(st, req):
                 {"kind": "field", "name": "savePath", "sig": "String", "declaring": "Mock"},
                 {"kind": "field", "name": "CaptureAlphaMode", "sig": "ConfigEntry`1", "declaring": "Mock"},
                 {"kind": "method", "name": "TakeScreenshot", "sig": "Void ()", "declaring": "Mock"}]}
+        if cmd == "chalist":
+            flt = (req.get("filter") or "").lower()
+            cats = {"so_hair_f": sorted(st.hair_ids), "so_hair_b": list(range(0, 31)), "so_top": [0, 1]}
+            return [{"category": c, "category_no": 100 + i, "id": hid, "name": f"{c} {hid}", "info": {"Id": hid}}
+                    for i, (c, ids) in enumerate(cats.items()) if flt in c for hid in ids][:req.get("limit", 3000)]
         if cmd == "list_chars":
             return [{"key": k, "name": c["name"]} for k, c in st.chars.items()]
         if cmd == "get_member":
@@ -151,7 +156,7 @@ def handle(st, req):
         if cmd == "invoke":
             if req.get("method") == "ChangeHair" and len(req.get("args") or []) == 3:
                 kind, hid, _force = req["args"]
-                if hid <= st.hair_valid:
+                if hid in st.hair_ids:
                     st.hair[kind] = hid
                 return None
             return 16 if req.get("method") == "GetEyesPtnNum" else None

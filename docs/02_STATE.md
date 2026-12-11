@@ -127,3 +127,6 @@
 
 ## Причёска и взгляд, факты с живой Studio (2026-12-11)
 `ChangeHair(kind, id, true)` через `invoke` меняет часть причёски; `hair scan` показывает все номера картинками. Цвет: `ChangeSettingHairColor(parts, main, top, under)` после записи цвета в `parts[k].colorInfo`, но плагин не умеет записывать Unity `Color` (`Reflect.Conv` знает только Vector3): для цвета, возможно, понадобится команда плагина. Взгляд: `set_look eyes N` на снимках не меняется, `neck 2` и `neck 3` поворачивают голову. Открытие рта (`set_mouth_open`) работает плавно.
+
+## Список причёсок и мод (2026-12-12)
+Плагин 0.7.0, команда `chalist`: требует пересборку (`scripts/build-plugin.ps1 -Deploy`, Studio закрыта). Без неё работают `hair scan` по диапазону и `hair set`. Имена категорий (so_hair_b/f/s/o?) и соответствие `kind` -> категория подтверждаются выводом `hair list`. Не проверено на живой игре: имя метода `GetInfo` и ключ `Name` у `ListInfoBase`.

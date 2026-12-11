@@ -6,6 +6,8 @@
     python -m tools.brain.hair scan --kind 1  # перебрать номера причёски части 1 (по HairKind: 0 сзади, 1 чёлка, 2 бока, 3 дополнительная),
                                               # снять каждую, собрать лист hair_sheet_kind1.jpg; исходная причёска возвращается
     python -m tools.brain.hair set 1 12       # поставить части 1 причёску номер 12 (ChangeHair(kind, id, true))
+    python -m tools.brain.hair list           # (плагин 0.7.0) список причёсок из игры по категориям, с модами и названиями
+    python -m tools.brain.hair scan --kind 1 --category so_hair_f [--only-new]   # снять все номера категории из списка игры
 
 Результат нужен, чтобы следующим шагом написать смену причёски и цвета (через invoke/set_member, без пересборки DLL, если
 методы окажутся доступны). Пришлите вывод в консоль и файл hair_probe.json.
@@ -77,7 +79,7 @@ def set_hair(client, key, kind, hid):
     return client.call("invoke", path=f"chactrl:{key}", method="ChangeHair", args=[int(kind), int(hid), True])
 
 
-def scan(client, kind=1, start=0, stop=80, base=None, wait=1.0, same_run=6, max_errors=3, log=print):
+def scan(client, kind=1, start=0, stop=80, base=None, wait=1.0, same_run=6, max_errors=3, log=print, ids=None, skip_existing=False):
     """Перебирает номера причёски части kind: ставит, ждёт загрузки, снимает голову крупно. Останавливается, когда игра перестаёт
     менять картинку (same_run одинаковых подряд: номера кончились) или команда падает max_errors раз подряд. Исходные номера
     возвращаются. Результат: renders/calibration/hair/kind<K>_<id>.jpg и лист hair_sheet_kind<K>.jpg."""
@@ -88,7 +90,8 @@ def scan(client, kind=1, start=0, stop=80, base=None, wait=1.0, same_run=6, max_
     folder = os.path.join(cal.cal_dir(base), "hair")
     os.makedirs(folder, exist_ok=True)
     original = hair_id(client, key, kind)
-    log(f"Часть {kind} ({KIND_NAMES.get(kind, '?')}): сейчас причёска номер {original}. Перебираю {start}..{stop}; исходная вернётся.")
+    what = f"{len(ids)} номеров из списка игры" if ids is not None else f"{start}..{stop}"
+    log(f"Часть {kind} ({KIND_NAMES.get(kind, '?')}): сейчас причёска номер {original}. Перебираю {what}; исходная вернётся.")
     mode = cal.load_mode(base)
     anims = executor.load_anims()
     shooter = cal.FaceShooter(client, key, anims, mode["mode"], os.path.join(folder, "_work"))
@@ -99,7 +102,11 @@ def scan(client, kind=1, start=0, stop=80, base=None, wait=1.0, same_run=6, max_
     try:
         autoframe.set_cam(client, cam)
         client.set_blink(key, False)
-        for hid in range(start, stop + 1):
+        for hid in (ids if ids is not None else range(start, stop + 1)):
+            f = os.path.join(folder, f"kind{kind}_{hid}.jpg")
+            if skip_existing and os.path.exists(f):
+                kept.append({"id": hid, "file": os.path.basename(f), "now": None})          # уже снято раньше
+                continue
             try:
                 set_hair(client, key, kind, hid)
                 errors = 0
@@ -111,9 +118,8 @@ def scan(client, kind=1, start=0, stop=80, base=None, wait=1.0, same_run=6, max_
                     break
                 continue
             time.sleep(wait)
-            f = os.path.join(folder, f"kind{kind}_{hid}.jpg")
             _, g = shooter.shoot(zero, f)
-            if prev is not None and cal.face_delta(g, prev) < 0.1:
+            if ids is None and prev is not None and cal.face_delta(g, prev) < 0.1:
                 same += 1
                 if same >= same_run:
                     log(f"{same_run} одинаковых подряд, номера, похоже, кончились на {kept[-1]['id']}.")
@@ -147,6 +153,24 @@ def scan(client, kind=1, start=0, stop=80, base=None, wait=1.0, same_run=6, max_
     log(f"Лист причёсок (пришлите): {out}")
     log(f"Исходная причёска части {kind}: номер {original} (возвращена). Поставить другую: python -m tools.brain.hair set {kind} <номер>")
     return kept
+
+
+def list_hair(client, base=None, log=print):
+    """Список причёсок из игры (ChaListControl), вместе с модами. Нужен плагин 0.7.0 (команда chalist). Пишет hair_list.json."""
+    try:
+        rows = client.call("chalist", filter="hair")
+    except BridgeError as e:
+        raise SystemExit(f"команда chalist недоступна ({e}). Нужен плагин 0.7.0: закройте Studio и выполните "
+                         "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\build-plugin.ps1 -Deploy")
+    cats = {}
+    for r in rows:
+        cats.setdefault(r["category"], []).append(r)
+    cal.save_json(os.path.join(cal.cal_dir(base), "hair_list.json"), rows)
+    for c, rs in cats.items():
+        ids = sorted(r["id"] for r in rs)
+        log(f"{c}: {len(rs)} шт., номера {ids[0]}..{ids[-1]}" + (f" (есть выше 1000: {sum(i >= 1000 for i in ids)}, из модов, вероятно)" if ids[-1] >= 1000 else ""))
+    log(f"Полный список с названиями: {os.path.join(cal.cal_dir(base), 'hair_list.json')}")
+    return cats
 
 
 def probe(client, out_path=OUT, log=print):
@@ -185,7 +209,9 @@ def probe(client, out_path=OUT, log=print):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("action", choices=["probe", "scan", "set"])
+    ap.add_argument("action", choices=["probe", "scan", "set", "list"])
+    ap.add_argument("--category", default=None, help="для scan: категория из `hair list` (например so_hair_f): снять все её номера, включая моды")
+    ap.add_argument("--only-new", action="store_true", help="для scan: пропустить номера, снимки которых уже есть")
     ap.add_argument("nums", nargs="*", type=int, help="для set: часть и номер причёски")
     ap.add_argument("--kind", type=int, default=1)
     ap.add_argument("--start", type=int, default=0)
@@ -198,8 +224,16 @@ def main(argv=None):
         with AniClient(a.host, a.port, timeout=90) as c:
             if a.action == "probe":
                 probe(c)
+            elif a.action == "list":
+                list_hair(c)
             elif a.action == "scan":
-                scan(c, a.kind, a.start, a.stop, wait=a.wait)
+                ids = None
+                if a.category:
+                    rows = [r for r in c.call("chalist", filter=a.category) if r["category"] == a.category]
+                    if not rows:
+                        raise SystemExit(f"категория {a.category} не найдена: выполните hair list и возьмите имя оттуда")
+                    ids = sorted(r["id"] for r in rows)
+                scan(c, a.kind, a.start, a.stop, wait=a.wait, ids=ids, skip_existing=a.only_new)
             else:
                 if len(a.nums) != 2:
                     raise SystemExit("set: нужны часть и номер, например: set 1 12")

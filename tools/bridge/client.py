@@ -138,6 +138,12 @@ class AniClient:
             a["limit"] = limit
         return self.call("introspect_path", **a)
 
+    def chalist(self, filter="hair", limit=None):
+        a = {"filter": filter}
+        if limit:
+            a["limit"] = limit
+        return self.call("chalist", **a)
+
     def find_types(self, filter, limit=None):
         a = {"filter": filter}
         if limit:
