@@ -32,8 +32,8 @@
  },
  "sad": {
   "eyebrow": 6,
-  "eyes": 3,
-  "mouth": 21,
+  "eyes": 5,
+  "mouth": 12,
   "confidence": "manual",
   "score": null,
   "margin": null
@@ -79,34 +79,18 @@
   "margin": null,
   "look_neck": 3
  },
- "surprised_b": {
-  "eyebrow": 11,
-  "eyes": 11,
-  "mouth": 10,
-  "confidence": "manual",
-  "score": null,
-  "margin": null
- },
- "sad_b": {
+ "pout": {
   "eyebrow": 6,
-  "eyes": 5,
-  "mouth": 12,
+  "eyes": 3,
+  "mouth": 21,
   "confidence": "manual",
   "score": null,
   "margin": null
  },
- "thinking_b": {
+ "doubt": {
   "eyebrow": 15,
   "eyes": 2,
   "mouth": 12,
-  "confidence": "manual",
-  "score": null,
-  "margin": null
- },
- "shy_b": {
-  "eyebrow": 8,
-  "eyes": 10,
-  "mouth": 9,
   "confidence": "manual",
   "score": null,
   "margin": null
