@@ -1016,6 +1016,30 @@ def cmd_verify(client, char=None, base=None, path=None, log=print, only=None):
     return out
 
 
+def cmd_unset(names, path=None, library_path=None, log=print):
+    """Удаляет эмоции из emotions.json (пробные варианты вроде sad_b). neutral и эмоции, на которые ссылается клип библиотеки,
+    не удаляются: клип остался бы без лица. Возвращает список удалённых."""
+    path = path or executor.EMOTIONS_PATH
+    d = load_json(path, {})
+    from tools.brain import library
+    used = {c["emotion"] for c in (library.load_library(library_path) if library_path else library.load_library())["clips"] if c.get("emotion")}
+    removed = []
+    for n in names:
+        if n == "neutral":
+            log("neutral не удаляется (базовое лицо)")
+        elif n not in d:
+            log(f"{n}: такой эмоции нет, пропускаю")
+        elif n in used:
+            log(f"{n}: на неё ссылается клип библиотеки, не удаляю (сначала поменяйте значения: set {n} ...)")
+        else:
+            del d[n]
+            removed.append(n)
+    if removed:
+        save_json(path, d)
+    log(f"Удалено: {', '.join(removed) or 'ничего'}. Осталось: {', '.join(k for k in d if not k.startswith('_'))}")
+    return removed
+
+
 def cmd_reset(path=None, log=print):
     """Сбрасывает все эмоции кроме neutral в null (неудачная калибровка не должна влиять на съёмку: library пропустит такие клипы)."""
     path = path or executor.EMOTIONS_PATH
@@ -1045,8 +1069,8 @@ def cmd_status(base=None, log=print):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Калибровка эмоций лица Ани", formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
-    ap.add_argument("action", choices=["capture", "judge", "status", "reset", "diagnose", "set", "verify", "critic"])
-    ap.add_argument("stage", nargs="?", help="parts или combos (для capture и judge); имя эмоции (для set)")
+    ap.add_argument("action", choices=["capture", "judge", "status", "reset", "diagnose", "set", "verify", "critic", "unset"])
+    ap.add_argument("stage", nargs="?", help="parts или combos (для capture и judge); имя эмоции (для set), список имён через запятую (для unset)")
     ap.add_argument("--eyebrow", type=int, default=0, help="для set: номер шаблона бровей")
     ap.add_argument("--eyes", type=int, default=0, help="для set: номер шаблона глаз")
     ap.add_argument("--mouth", type=int, default=0, help="для set: номер шаблона рта")
@@ -1082,6 +1106,11 @@ def main(argv=None):
         with AniClient(a.host, a.port, timeout=90) as c:
             hairstate.ensure_active(c)
             return cmd_verify(c, a.char, only=[x.strip() for x in a.only.split(",")] if a.only else None)
+    if a.action == "unset":
+        if not a.stage:
+            ap.error("unset: укажите имена через запятую, например: unset surprised_b,sad_b")
+        cmd_unset([x.strip() for x in a.stage.split(",")])
+        return 0
     if a.action == "set":
         return cmd_set(a.stage, a.eyebrow, a.eyes, a.mouth, look_eyes=a.look_eyes, look_neck=a.look_neck, mouth_open=a.mouth_open)
     if a.stage not in ("parts", "combos"):

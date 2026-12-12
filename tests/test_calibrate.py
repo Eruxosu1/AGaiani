@@ -639,3 +639,18 @@ def test_verify_only_selected_emotions_in_a_grid(srv, tmp_path, fast_sleep=None)
         with pytest.raises(SystemExit) as e:
             cal.cmd_verify(c, base=str(tmp_path), path=str(p), log=lambda *a: None, only=["b", "нет"])
         assert "нет эмоций" in str(e.value)
+
+
+def test_unset_removes_trial_emotions_but_protects_neutral_and_clip_emotions(tmp_path):
+    p = str(tmp_path / "emotions.json")
+    lib = str(tmp_path / "library.json")
+    cal.save_json(p, {"_status": "x", "neutral": {"eyebrow": 0, "eyes": 0, "mouth": 0},
+                      "sad": {"eyebrow": 6, "eyes": 5, "mouth": 12}, "sad_b": {"eyebrow": 6, "eyes": 3, "mouth": 21},
+                      "shy_b": {"eyebrow": 8, "eyes": 10, "mouth": 9}})
+    cal.save_json(lib, {"clips": [{"name": "sad", "anim": "idle", "emotion": "sad"}, {"name": "idle", "anim": "idle"}]})
+    lines = []
+    removed = cal.cmd_unset(["sad_b", "shy_b", "sad", "neutral", "нет"], path=p, library_path=lib, log=lines.append)
+    assert removed == ["sad_b", "shy_b"]
+    left = json.load(open(p, encoding="utf-8"))
+    assert set(left) == {"_status", "neutral", "sad"}                           # служебные ключи и защищённые эмоции на месте
+    assert any("на неё ссылается клип" in l for l in lines) and any("neutral не удаляется" in l for l in lines)
