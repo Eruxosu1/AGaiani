@@ -624,3 +624,18 @@ def test_probe_reports_when_nothing_sees(tmp_path):
     ask_blank = lambda m, api, fmt: (lambda p, q: "{}")
     assert cal.cmd_probe(base=str(tmp_path), get=lambda p: {"models": [{"name": "qwen2.5vl:7b"}]}, factory=ask_blank, log=lines.append) is None
     assert any("ни одна связка" in l for l in lines) and not os.path.exists(cal.critic_cfg_path(str(tmp_path)))
+
+
+def test_verify_only_selected_emotions_in_a_grid(srv, tmp_path, fast_sleep=None):
+    p = tmp_path / "emotions.json"
+    cal.save_json(str(p), {"neutral": {"eyebrow": 0, "eyes": 0, "mouth": 0},
+                           **{n: {"eyebrow": 0, "eyes": i, "mouth": 2} for i, n in enumerate(["a", "b", "c", "d", "e", "f", "g", "h"], 1)}})
+    cal.save_json(cal.mode_path(str(tmp_path)), {"mode": "static_rt", "noise": 0.0})
+    with AniClient(port=srv.port) as c:
+        out = cal.cmd_verify(c, base=str(tmp_path), path=str(p), log=lambda *a: None, only=["b", "g"])
+        assert Image.open(out).size == (256 * 3, 272)                                  # neutral + b + g в одном ряду
+        out = cal.cmd_verify(c, base=str(tmp_path), path=str(p), log=lambda *a: None)
+        assert Image.open(out).size == (256 * 6, 2 * 272)                              # 9 лиц: два ряда по 6, а не одна строка в 2300 пикселей
+        with pytest.raises(SystemExit) as e:
+            cal.cmd_verify(c, base=str(tmp_path), path=str(p), log=lambda *a: None, only=["b", "нет"])
+        assert "нет эмоций" in str(e.value)

@@ -963,20 +963,24 @@ def cmd_set(emotion, eyebrow=0, eyes=0, mouth=0, path=None, log=print, look_eyes
     return d[emotion]
 
 
-def verify_sheet(entries, folder, out_path, side=256):
-    """Лист: лицо для каждой эмоции (имя и номера шаблонов латиницей)."""
-    sheet = Image.new("RGB", (side * max(1, len(entries)), side + 16), (235, 235, 235))
+def verify_sheet(entries, folder, out_path, side=256, cols=6):
+    """Лист: лицо для каждой эмоции (имя и номера шаблонов латиницей), не больше cols в ряд: одна строка из 14 лиц получалась шириной
+    3500 пикселей и при просмотре ужималась."""
+    cols = max(1, min(cols, len(entries)))
+    rows = (len(entries) + cols - 1) // cols
+    sheet = Image.new("RGB", (side * cols, max(1, rows) * (side + 16)), (235, 235, 235))
     d = ImageDraw.Draw(sheet)
     for k, (label, f) in enumerate(entries):
-        d.text((k * side + 4, 2), label, fill=(0, 0, 0))
+        x, y = (k % cols) * side, (k // cols) * (side + 16)
+        d.text((x + 4, y + 2), label, fill=(0, 0, 0))
         if f and os.path.exists(os.path.join(folder, f)):
-            sheet.paste(Image.open(os.path.join(folder, f)).convert("RGB").resize((side, side)), (k * side, 16))
+            sheet.paste(Image.open(os.path.join(folder, f)).convert("RGB").resize((side, side)), (x, y + 16))
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     sheet.save(out_path, quality=90)
     return out_path
 
 
-def cmd_verify(client, char=None, base=None, path=None, log=print):
+def cmd_verify(client, char=None, base=None, path=None, log=print, only=None):
     """Снимает лицо для каждой эмоции из character/emotions.json (кроме ещё не заданных) и собирает лист (Studio открыта)."""
     chars = client.list_chars()
     if not chars:
@@ -984,7 +988,13 @@ def cmd_verify(client, char=None, base=None, path=None, log=print):
     char = char if char is not None else chars[0]["key"]
     emo = executor.load_emotions(path) if path else executor.load_emotions()
     jobs = [{"id": "emo_neutral", "eyebrow": 0, "eyes": 0, "mouth": 0}]
+    if only:
+        unknown = [n for n in only if n not in emo]
+        if unknown:
+            raise SystemExit(f"нет эмоций: {', '.join(unknown)}; есть: {', '.join(emo)}")
     for name, v in emo.items():
+        if only and name not in only:
+            continue
         if name != "neutral" and all(v.get(k) is not None for k in PARTS):
             jobs.append({"id": f"emo_{name}", "eyebrow": v["eyebrow"], "eyes": v["eyes"], "mouth": v["mouth"],
                          **{k: v[k] for k in EXTRA_KEYS if v.get(k) is not None}})
@@ -1040,6 +1050,7 @@ def main(argv=None):
     ap.add_argument("--eyebrow", type=int, default=0, help="для set: номер шаблона бровей")
     ap.add_argument("--eyes", type=int, default=0, help="для set: номер шаблона глаз")
     ap.add_argument("--mouth", type=int, default=0, help="для set: номер шаблона рта")
+    ap.add_argument("--only", default=None, help="для verify: только эти эмоции через запятую (neutral всегда)")
     ap.add_argument("--look-eyes", type=int, default=None, help="для set: номер шаблона взгляда (глаза)")
     ap.add_argument("--look-neck", type=int, default=None, help="для set: номер шаблона поворота головы")
     ap.add_argument("--mouth-open", type=float, default=None, help="для set: открытие рта 0..1 поверх шаблона рта")
@@ -1070,7 +1081,7 @@ def main(argv=None):
     if a.action == "verify":
         with AniClient(a.host, a.port, timeout=90) as c:
             hairstate.ensure_active(c)
-            return cmd_verify(c, a.char)
+            return cmd_verify(c, a.char, only=[x.strip() for x in a.only.split(",")] if a.only else None)
     if a.action == "set":
         return cmd_set(a.stage, a.eyebrow, a.eyes, a.mouth, look_eyes=a.look_eyes, look_neck=a.look_neck, mouth_open=a.mouth_open)
     if a.stage not in ("parts", "combos"):

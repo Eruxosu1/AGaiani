@@ -347,6 +347,17 @@ def test_library_json_is_consistent_with_whitelist():
         assert executor.anim_allowed(anims, *executor.resolve_clip(anims, key, c.get("personality"))["anim"]), c
 
 
+def test_library_clip_emotions_exist_in_emotions_json():
+    """Жест, привязанный к эмоции, которой нет в emotions.json, снимался бы с нейтральным лицом или не снимался вовсе."""
+    from tools.brain import library
+    emotions = executor.load_emotions()
+    for c in library.load_library()["clips"]:
+        if c.get("emotion"):
+            assert c["emotion"] in emotions, c
+    bound = {c["name"]: c["emotion"] for c in library.load_library()["clips"] if c.get("emotion")}
+    assert bound["surprised"] == "surprised" and bound["shy"] == "shy" and bound["think"] == "thinking" and bound["wave"] == "happy"
+
+
 def test_wrap_idle_adds_snapshot_blend_ops_in_order(tmp_path, srv):
     res = _shoot(["--name", "wave", "--wrap-idle", "0.2", "--blend", "0.2"], tmp_path, srv)
     assert res["blend_frames"] == 2

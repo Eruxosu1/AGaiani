@@ -1,5 +1,5 @@
 {
-  "_status": "что снимает tools/brain/library.py; wrap_idle: секунды ожидания до и после жеста (клип начинается и кончается в позе ожидания)",
+  "_status": "что снимает tools/brain/library.py; wrap_idle: секунды ожидания до и после жеста (клип начинается и кончается в позе ожидания); emotion: выражение лица на весь клип (character/emotions.json), клип с неоткалиброванной эмоцией пропускается",
   "clips": [
     {
       "name": "idle",
@@ -24,17 +24,20 @@
     {
       "name": "think",
       "anim": "think",
-      "wrap_idle": 0.6
+      "wrap_idle": 0.6,
+      "emotion": "thinking"
     },
     {
       "name": "wave",
       "anim": "wave",
-      "wrap_idle": 0.6
+      "wrap_idle": 0.6,
+      "emotion": "happy"
     },
     {
       "name": "surprised",
       "anim": "surprised",
-      "wrap_idle": 0.6
+      "wrap_idle": 0.6,
+      "emotion": "surprised"
     },
     {
       "name": "nod",
@@ -49,17 +52,20 @@
     {
       "name": "shy",
       "anim": "shy",
-      "wrap_idle": 0.6
+      "wrap_idle": 0.6,
+      "emotion": "shy"
     },
     {
       "name": "greet",
       "anim": "greet",
-      "wrap_idle": 0.6
+      "wrap_idle": 0.6,
+      "emotion": "happy"
     },
     {
       "name": "clap",
       "anim": "clap",
-      "wrap_idle": 0.6
+      "wrap_idle": 0.6,
+      "emotion": "happy"
     },
     {
       "name": "happy",
@@ -89,7 +95,6 @@
     }
   ],
   "pending": {
-    "point": "подходящая анимация не найдена в каталоге",
-    "happy/sad/angry/talk_happy": "снимаются после калибровки эмоций (tools/brain/calibrate.py)"
+    "point": "подходящая анимация не найдена в каталоге"
   }
 }
