@@ -8,7 +8,7 @@ from PIL import Image
 
 from tools.bridge.client import AniClient
 from tools.bridge.mock_server import start_in_thread
-from tools.brain import calibrate as cal, executor, faces, hair
+from tools.brain import calibrate as cal, executor, faces, hair, hairstate
 from tools.clip import face_sheet
 
 
@@ -26,6 +26,7 @@ def _never_touch_the_repo_character_files(tmp_path_factory, monkeypatch):
     d = tmp_path_factory.mktemp("character")
     monkeypatch.setattr(hair, "HAIR_CATALOG", str(d / "hair_catalog.json"))
     monkeypatch.setattr(hair, "HAIRSTYLES", str(d / "hairstyles.json"))
+    monkeypatch.setattr(hairstate, "HAIRSTYLES", str(d / "hairstyles.json"))
 
 
 @pytest.fixture()
@@ -393,6 +394,75 @@ def test_list_hair_writes_a_compact_catalog_and_presets_roundtrip(srv, tmp_path,
         hair.preset_save("cosplay", {0: 1, 1: 5001, 2: 2, 3: 0}, path=store, note="тест", log=lambda *a: None)
         out = []
         hair.presets_list(path=store, log=out.append)
-        assert any(l.startswith("cosplay:") and "5001" in l and "тест" in l for l in out)
+        assert any(l.lstrip("* ").startswith("cosplay:") and "5001" in l and "тест" in l for l in out)
         with pytest.raises(SystemExit):
             hair.preset_apply(c, "нет такого", path=store, log=lambda *a: None)
+
+
+def _inv(srv):
+    return [r["args"] for r in srv.state.history if r["cmd"] == "invoke" and r["method"] == "ChangeHair"]
+
+
+def test_ensure_active_does_nothing_without_an_active_preset(srv, tmp_path):
+    with AniClient(port=srv.port) as c:
+        assert hairstate.ensure_active(c, path=str(tmp_path / "none.json"), log=lambda *a: None) is None
+        cal.save_json(str(tmp_path / "h.json"), {"presets": {"x": {"parts": {"1": 7}}}})      # образ есть, но не активный
+        assert hairstate.ensure_active(c, path=str(tmp_path / "h.json"), log=lambda *a: None) is None
+    assert _inv(srv) == []
+
+
+def test_ensure_active_changes_only_the_parts_that_differ(srv, tmp_path):
+    store = str(tmp_path / "h.json")
+    cal.save_json(store, {"active": "a", "presets": {"a": {"parts": {"0": 5, "1": 7, "2": 2, "3": 0}}}})     # в сцене: 5, 3, 2, 0
+    lines = []
+    with AniClient(port=srv.port) as c:
+        assert hairstate.ensure_active(c, path=store, log=lines.append, wait=0) == "a"
+        assert hairstate.ensure_active(c, path=store, log=lines.append, wait=0) == "a"                  # второй раз всё уже совпадает
+    assert _inv(srv) == [[1, 7, True]] and srv.state.hair[1] == 7
+    assert any("применён (части [1])" in l for l in lines)
+
+
+def test_ensure_active_warns_but_does_not_fail_when_the_game_ignores_the_id(srv, tmp_path):
+    store = str(tmp_path / "h.json")
+    cal.save_json(store, {"active": "bad", "presets": {"bad": {"parts": {"1": 99999}}}})                  # такого номера в сцене нет
+    lines = []
+    with AniClient(port=srv.port) as c:
+        assert hairstate.ensure_active(c, path=store, log=lines.append, wait=0) == "bad"
+    assert any("ВНИМАНИЕ" in l and "99999" in l for l in lines)
+
+
+def test_hair_use_marks_the_preset_active_and_use_none_clears_it(srv, tmp_path):
+    store = str(tmp_path / "h.json")
+    cal.save_json(store, {"presets": {"cos": {"parts": {"0": 5, "1": 5001, "2": 2, "3": 0}}}})
+    with AniClient(port=srv.port) as c:
+        assert hair.preset_use(c, "cos", path=store, log=lambda *a: None) == "cos"
+        assert srv.state.hair[1] == 5001
+        out = []
+        hair.presets_list(path=store, log=out.append)
+        assert out[0].startswith("* cos:")
+        assert hairstate.active_parts(store) == ("cos", {0: 5, 1: 5001, 2: 2, 3: 0})
+        assert hair.preset_use(c, "none", path=store, log=lambda *a: None) is None
+        assert hairstate.active_parts(store) == (None, None)
+        with pytest.raises(SystemExit):
+            hair.preset_use(c, "нет", path=store, log=lambda *a: None)
+
+
+def test_entry_points_apply_the_active_preset_before_working(srv, monkeypatch):
+    from tools.brain import shoot
+    order = []
+    monkeypatch.setattr(hairstate, "ensure_active", lambda c, *a, **k: order.append("hair"))
+    monkeypatch.setattr(faces, "cmd_look", lambda c, ch: order.append("look"))
+    monkeypatch.setattr(faces, "cmd_scan", lambda c, *a, **k: order.append("scan"))
+    monkeypatch.setattr(cal, "cmd_capture", lambda *a, **k: order.append("capture"))
+    monkeypatch.setattr(cal, "cmd_verify", lambda *a, **k: order.append("verify"))
+    monkeypatch.setattr(cal, "cmd_diagnose", lambda *a, **k: order.append("diagnose"))
+    monkeypatch.setattr(shoot, "run", lambda c, a: order.append("shoot") or {"built": None})
+    monkeypatch.setattr(shoot, "report", lambda res: None)
+    port = ["--port", str(srv.port)]
+    faces.main(["look"] + port)
+    faces.main(["scan"] + port)
+    cal.main(["capture", "parts"] + port)
+    cal.main(["verify"] + port)
+    cal.main(["diagnose"] + port)
+    shoot.main(["--name", "idle"] + port)
+    assert order == ["hair", "look", "hair", "scan", "hair", "capture", "hair", "verify", "hair", "diagnose", "hair", "shoot"]

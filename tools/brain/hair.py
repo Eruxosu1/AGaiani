@@ -9,6 +9,7 @@
     python -m tools.brain.hair rank --kind 1 --category so_hair_f [--limit 30]   # оценить причёски по видимости бровей, лист лучших
     python -m tools.brain.hair brows --kind 1 --only-ids 7,59,56,3,0   # для выбранных причёсок: ВСЕ шаблоны бровей, листы hair_brows_<id>.jpg
     python -m tools.brain.hair preset-save --name default [--note "..."]   # сохранить образ (4 части) в character/hairstyles.json: из игры или --back/--front/--side/--option
+    python -m tools.brain.hair use --name default                          # сделать образ активным: он ставится сам при каждой съёмке (--name none: снять)
     python -m tools.brain.hair preset-apply --name default                 # поставить сохранённый образ;  presets: список образов
     python -m tools.brain.hair top --kind 1   # (Studio не нужна) таблица и лист лучших по уже снятым оценкам
     python -m tools.brain.hair list           # (плагин 0.7.0) список причёсок из игры по категориям, с модами и названиями
@@ -26,7 +27,7 @@ import time
 from PIL import Image, ImageDraw
 
 from tools.bridge.client import AniClient, BridgeError
-from tools.brain import autoframe, calibrate as cal, executor, shoot
+from tools.brain import autoframe, calibrate as cal, executor, hairstate, shoot
 
 OUT = os.path.join(shoot.ROOT, "renders", "calibration", "hair_probe.json")
 READ_PATHS = ["chactrl:{k}.chaFile.custom.hair", "chactrl:{k}.chaFile.custom.hair.parts", "chactrl:{k}.fileCustom.hair",
@@ -364,7 +365,7 @@ def scan(client, kind=1, start=0, stop=80, base=None, wait=1.0, same_run=6, max_
 
 
 HAIR_CATALOG = os.path.join(shoot.ROOT, "character", "hair_catalog.json")
-HAIRSTYLES = os.path.join(shoot.ROOT, "character", "hairstyles.json")
+HAIRSTYLES = hairstate.HAIRSTYLES
 KIND_CATEGORY = {0: "so_hair_b", 1: "so_hair_f", 2: "so_hair_s", 3: "so_hair_o"}    # соответствие частей и категорий; чёлка (1) подтверждена снимками
 
 
@@ -433,13 +434,33 @@ def preset_apply(client, name, path=None, log=print):
     return now
 
 
+def preset_use(client, name, path=None, log=print):
+    """Делает образ активным (запоминается в hairstyles.json) и ставит его. Дальше он ставится сам в начале съёмки и калибровки.
+    name = none: снять активный образ (съёмка идёт с причёской, которая сейчас в сцене)."""
+    path = path or HAIRSTYLES
+    d = cal.load_json(path, {"presets": {}}) or {"presets": {}}
+    if name.lower() == "none":
+        d.pop("active", None)
+        cal.save_json(path, d)
+        log("Активный образ снят: съёмка будет идти с той причёской, что в сцене.")
+        return None
+    if name not in (d.get("presets") or {}):
+        raise SystemExit(f"образа «{name}» нет; есть: {', '.join(d.get('presets') or {}) or 'ничего не сохранено'}")
+    preset_apply(client, name, path=path, log=log)
+    d["active"] = name
+    cal.save_json(path, d)
+    log(f"Образ «{name}» теперь активный: shoot, calibrate и faces ставят его сами при каждом запуске.")
+    return name
+
+
 def presets_list(path=None, log=print):
-    d = (cal.load_json(path or HAIRSTYLES, {}) or {}).get("presets", {})
+    full = cal.load_json(path or HAIRSTYLES, {}) or {}
+    d = full.get("presets", {})
     names = catalog_names()
     for n, v in d.items():
         parts = ", ".join(f"{KIND_NAMES[int(k)]} {i}" + (f" ({names[KIND_CATEGORY[int(k)]][i]})" if names.get(KIND_CATEGORY[int(k)], {}).get(i) else "")
                           for k, i in sorted(v["parts"].items(), key=lambda kv: int(kv[0])))
-        log(f"{n}: {parts}" + (f" - {v['note']}" if v.get("note") else ""))
+        log(("* " if full.get("active") == n else "  ") + f"{n}: {parts}" + (f" - {v['note']}" if v.get("note") else ""))
     if not d:
         log("образов пока нет: python -m tools.brain.hair preset-save --name default (сохранит текущую причёску из игры)")
     return d
@@ -481,7 +502,7 @@ def probe(client, out_path=OUT, log=print):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("action", choices=["probe", "scan", "set", "list", "rank", "top", "brows", "preset-save", "preset-apply", "presets"])
+    ap.add_argument("action", choices=["probe", "scan", "set", "list", "rank", "top", "brows", "preset-save", "preset-apply", "presets", "use"])
     ap.add_argument("--name", default=None, help="для preset-save / preset-apply: имя образа (default, cosplay_... )")
     ap.add_argument("--note", default=None)
     ap.add_argument("--back", type=int, default=None, help="для preset-save: номер задней части (иначе берётся из игры)")
@@ -528,6 +549,10 @@ def main(argv=None):
                 probe(c)
             elif a.action == "list":
                 list_hair(c)
+            elif a.action == "use":
+                if not a.name:
+                    raise SystemExit("use: укажите образ: --name default (или --name none, чтобы снять активный)")
+                preset_use(c, a.name)
             elif a.action == "preset-apply":
                 if not a.name:
                     raise SystemExit("preset-apply: укажите имя: --name default")

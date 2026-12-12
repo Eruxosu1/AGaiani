@@ -37,7 +37,7 @@ from PIL import Image, ImageDraw
 
 from tools.bridge import protocol
 from tools.bridge.client import AniClient, BridgeError
-from tools.brain import autoframe, director, executor, shoot
+from tools.brain import autoframe, director, executor, hairstate, shoot
 
 EMOTIONS = ["happy", "sad", "angry", "surprised", "thinking", "shy"]
 RATE_KEYS = EMOTIONS + ["sleepy", "neutral"]
@@ -1059,6 +1059,7 @@ def main(argv=None):
         return cmd_reset()
     if a.action == "diagnose":
         with AniClient(a.host, a.port, timeout=90) as c:
+            hairstate.ensure_active(c)
             return cmd_diagnose(c, a.char)
     cfg_model = load_critic_cfg().get("model")
     a.model = a.model or cfg_model or "qwen2.5vl:7b"
@@ -1068,6 +1069,7 @@ def main(argv=None):
         return cmd_critic(a.model, a.cpu)
     if a.action == "verify":
         with AniClient(a.host, a.port, timeout=90) as c:
+            hairstate.ensure_active(c)
             return cmd_verify(c, a.char)
     if a.action == "set":
         return cmd_set(a.stage, a.eyebrow, a.eyes, a.mouth, look_eyes=a.look_eyes, look_neck=a.look_neck, mouth_open=a.mouth_open)
@@ -1075,6 +1077,7 @@ def main(argv=None):
         ap.error("нужен этап: parts или combos")
     if a.action == "capture":
         with AniClient(a.host, a.port, timeout=90) as c:
+            hairstate.ensure_active(c)
             return cmd_capture(a.stage, c, a.char, redo=a.redo)
     try:
         return cmd_judge(a.stage, ollama_vision_backend(a.model, cpu=a.cpu), accept_low=a.accept_low)

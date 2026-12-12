@@ -19,7 +19,7 @@ import time
 
 from tools.bridge import protocol
 from tools.bridge.client import AniClient
-from tools.brain import executor, lipsync
+from tools.brain import executor, hairstate, lipsync
 from tools.clip import clip_qa, contact_sheet
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -253,6 +253,7 @@ def report(res):
 def main(argv=None):
     a = build_parser().parse_args(argv)
     with AniClient(a.host, a.port, timeout=60, log_path=os.path.join("renders", "sessions", f"shoot_{a.name}.jsonl")) as c:
+        hairstate.ensure_active(c)
         res = run(c, a)
     report(res)
     if res.get("built") not in (None, 0):

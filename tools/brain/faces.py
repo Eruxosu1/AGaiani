@@ -20,7 +20,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from tools.bridge.client import AniClient, BridgeError
-from tools.brain import calibrate as cal, executor
+from tools.brain import calibrate as cal, executor, hairstate
 
 SCAN_BROWS = [0, 4, 7]
 LEVEL = 8                        # порог изменения яркости (как в calibrate.face_delta)
@@ -390,6 +390,7 @@ def main(argv=None):
         return 0
     try:
         with AniClient(a.host, a.port, timeout=90) as c:
+            hairstate.ensure_active(c)
             if a.action == "scan":
                 brows = "all" if a.brows == "all" else ([int(x) for x in a.brows.split(",")] if a.brows else None)
                 cmd_scan(c, a.char, brows, a.redo)
