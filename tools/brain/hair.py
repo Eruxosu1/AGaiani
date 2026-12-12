@@ -8,6 +8,8 @@
     python -m tools.brain.hair set 1 12       # поставить части 1 причёску номер 12 (ChangeHair(kind, id, true))
     python -m tools.brain.hair rank --kind 1 --category so_hair_f [--limit 30]   # оценить причёски по видимости бровей, лист лучших
     python -m tools.brain.hair brows --kind 1 --only-ids 7,59,56,3,0   # для выбранных причёсок: ВСЕ шаблоны бровей, листы hair_brows_<id>.jpg
+    python -m tools.brain.hair preset-save --name default [--note "..."]   # сохранить образ (4 части) в character/hairstyles.json: из игры или --back/--front/--side/--option
+    python -m tools.brain.hair preset-apply --name default                 # поставить сохранённый образ;  presets: список образов
     python -m tools.brain.hair top --kind 1   # (Studio не нужна) таблица и лист лучших по уже снятым оценкам
     python -m tools.brain.hair list           # (плагин 0.7.0) список причёсок из игры по категориям, с модами и названиями
     python -m tools.brain.hair scan --kind 1 --category so_hair_f [--only-new]   # снять все номера категории из списка игры
@@ -170,16 +172,28 @@ def rank(client, kind=1, category="so_hair_f", base=None, wait=0.8, brows=(4, 7)
     return report(kind, base=base, top=top, log=log)
 
 
-BROW_BAND = (0.12, 0.40, 0.18, 0.82)          # верхняя часть лица на снимке (y0, y1, x0, x1 в долях): лоб, брови, глаза
+BROW_BAND = (0.12, 0.40, 0.18, 0.82)          # запасная полоса (y0, y1, x0, x1 в долях снимка), если область глаз найти не удалось
 
 
-def _band(g):
+def brow_band(eye_box, grid=128):
+    """По рамке глаз (x0, y0, x1, y1 на сетке grid x grid) строит две полосы в долях снимка (y0, y1, x0, x1):
+    band: над веками, где лежат брови (по ней считается оценка); view: лоб, брови и глаза (для листа).
+    Положение определяется по снимкам, а не по угаданным долям: при угаданной полосе (v15) брови в кадр не попали."""
+    x0, y0, x1, y1 = eye_box
+    h, w = max(1, y1 - y0), max(1, x1 - x0)
+    def frac(ya, yb, xa, xb):
+        return (max(0.0, ya) / grid, min(grid, yb) / grid, max(0.0, xa) / grid, min(grid, xb) / grid)
+    return {"band": frac(y0 - 1.2 * h, y0 + 0.1 * h, x0 - 0.1 * w, x1 + 0.1 * w),
+            "view": frac(y0 - 2.2 * h, y1 + 0.5 * h, x0 - 0.2 * w, x1 + 0.2 * w)}
+
+
+def _band(g, band=BROW_BAND):
     h, w = g.shape
-    y0, y1, x0, x1 = BROW_BAND
+    y0, y1, x0, x1 = band
     return g[int(y0 * h):int(y1 * h), int(x0 * w):int(x1 * w)]
 
 
-def brows(client, ids, kind=1, base=None, wait=0.8, patterns=None, fill=0.30, log=print):
+def brows(client, ids, kind=1, base=None, wait=0.8, patterns=None, fill=0.30, log=print, band=None, view=None):
     """Для каждой причёски из ids снимает нейтральное лицо и ВСЕ шаблоны бровей (patterns; по умолчанию те, что нашла калибровка),
     меряет, насколько каждый шаблон меняет верх лица (доля пикселей, %). Складка на переносице видна при любой причёске, поэтому
     оценка хорошей причёски: много шаблонов с заметным изменением. Лист на причёску: hair_brows_<id>.jpg (верх лица по шаблонам)."""
@@ -202,6 +216,19 @@ def brows(client, ids, kind=1, base=None, wait=0.8, patterns=None, fill=0.30, lo
     try:
         autoframe.set_cam(client, cam)
         client.set_blink(key, False)
+        if band is None:                                               # область глаз по разнице «открыты / закрыты» на исходной причёске
+            from tools.brain import faces
+            _, ga = shooter.shoot({"eyebrow": 0, "eyes": 0, "mouth": 0}, os.path.join(folder, "_work", "eyes_open.jpg"))
+            _, gb = shooter.shoot({"eyebrow": 0, "eyes": 7, "mouth": 0}, os.path.join(folder, "_work", "eyes_closed.jpg"))
+            box = faces.region_box(ga, [gb])
+            if box:
+                bands = brow_band(box, ga.shape[0])
+                band, view = bands["band"], bands["view"]
+                log(f"Область бровей найдена по глазам: полоса {tuple(round(v, 2) for v in band)} (доли снимка)")
+            else:
+                band, view = BROW_BAND, (0.0, 0.5, 0.0, 1.0)
+                log("Область глаз не найдена (шаблон глаз 7 не меняет картинку): беру запасную полосу, оценка приблизительна")
+        view = view or band
         for hid in ids:
             set_hair(client, key, kind, hid)
             time.sleep(wait)
@@ -211,15 +238,15 @@ def brows(client, ids, kind=1, base=None, wait=0.8, patterns=None, fill=0.30, lo
             for b in patterns:
                 fb = os.path.join(folder, f"brows_k{kind}_{hid}_b{b}.jpg")
                 _, g = shooter.shoot({"eyebrow": b, "eyes": 0, "mouth": 0}, fb)
-                deltas[b] = round(cal.face_delta(_band(g), _band(g0)), 2)
+                deltas[b] = round(cal.face_delta(_band(g, band), _band(g0, band)), 2)
                 files[b] = fb
             table[hid] = {"max": max(deltas.values()), "strong": sum(v >= 2.0 for v in deltas.values()), "delta": deltas}
-            side_w, side_h, cols = 220, 100, 5
+            side_w, side_h, cols = 220, 120, 5
             items = [(f"b{b} {deltas.get(b, 0):.1f}%", files[b]) for b in [0] + patterns]
             rows_n = (len(items) + cols - 1) // cols
             sheet = Image.new("RGB", (cols * side_w, rows_n * (side_h + 14)), (235, 235, 235))
             d = ImageDraw.Draw(sheet)
-            y0, y1, x0, x1 = BROW_BAND
+            y0, y1, x0, x1 = view
             for k, (label, p) in enumerate(items):
                 x, y = (k % cols) * side_w, (k // cols) * (side_h + 14)
                 d.text((x + 3, y + 1), f"hair {hid} {label}", fill=(0, 0, 0))
@@ -336,6 +363,17 @@ def scan(client, kind=1, start=0, stop=80, base=None, wait=1.0, same_run=6, max_
     return kept
 
 
+HAIR_CATALOG = os.path.join(shoot.ROOT, "character", "hair_catalog.json")
+HAIRSTYLES = os.path.join(shoot.ROOT, "character", "hairstyles.json")
+KIND_CATEGORY = {0: "so_hair_b", 1: "so_hair_f", 2: "so_hair_s", 3: "so_hair_o"}    # соответствие частей и категорий; чёлка (1) подтверждена снимками
+
+
+def catalog_names(path=None):
+    """{категория: {номер: название}} из character/hair_catalog.json (пусто, если hair list ещё не запускали)."""
+    d = cal.load_json(path or HAIR_CATALOG, {}) or {}
+    return {c: {int(r["id"]): r.get("name") for r in rows} for c, rows in d.items()}
+
+
 def chalist(client, flt="hair"):
     """Команда плагина 0.7.0. Со старым плагином (или с Studio, запущенной до пересборки) отвечает понятным сообщением."""
     try:
@@ -345,18 +383,66 @@ def chalist(client, flt="hair"):
                          "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\build-plugin.ps1 -Deploy, затем запустите Studio через Start-MO.bat")
 
 
-def list_hair(client, base=None, log=print):
+def list_hair(client, base=None, log=print, catalog_path=None):
     """Список причёсок из игры (ChaListControl), вместе с модами. Нужен плагин 0.7.0 (команда chalist). Пишет hair_list.json."""
     rows = chalist(client, "hair")
     cats = {}
     for r in rows:
         cats.setdefault(r["category"], []).append(r)
     cal.save_json(os.path.join(cal.cal_dir(base), "hair_list.json"), rows)
+    # компактный каталог в репозиторий: номера и названия четырёх частей причёски, чтобы позже выбирать образ (косплей и т. п.) без игры
+    compact = {c: [{"id": r["id"], "name": r.get("name")} for r in sorted(rs, key=lambda r: r["id"])]
+               for c, rs in cats.items() if c in KIND_CATEGORY.values()}
+    catalog_path = catalog_path or HAIR_CATALOG
+    cal.save_json(catalog_path, compact)
+    log(f"Каталог номеров и названий для репозитория: {catalog_path}")
     for c, rs in cats.items():
         ids = sorted(r["id"] for r in rs)
         log(f"{c}: {len(rs)} шт., номера {ids[0]}..{ids[-1]}" + (f" (есть выше 1000: {sum(i >= 1000 for i in ids)}, из модов, вероятно)" if ids[-1] >= 1000 else ""))
     log(f"Полный список с названиями: {os.path.join(cal.cal_dir(base), 'hair_list.json')}")
     return cats
+
+
+def current_parts(client, key):
+    return {k: hair_id(client, key, k) for k in KIND_CATEGORY}
+
+
+def preset_save(name, parts, path=None, note=None, log=print):
+    """Сохраняет именованный образ: номера четырёх частей причёски (0 сзади, 1 чёлка, 2 бока, 3 дополнительная)."""
+    path = path or HAIRSTYLES
+    d = cal.load_json(path, {"presets": {}}) or {"presets": {}}
+    d.setdefault("presets", {})[name] = {"parts": {str(k): int(v) for k, v in parts.items()}, **({"note": note} if note else {})}
+    cal.save_json(path, d)
+    names = catalog_names()
+    shown = ", ".join(f"{KIND_NAMES[k]} {v}" + (f" ({names[KIND_CATEGORY[k]][v]})" if names.get(KIND_CATEGORY[k], {}).get(v) else "")
+                      for k, v in sorted(parts.items()))
+    log(f"Образ «{name}» сохранён: {shown}. Применить: python -m tools.brain.hair preset-apply --name {name}")
+
+
+def preset_apply(client, name, path=None, log=print):
+    d = (cal.load_json(path or HAIRSTYLES, {}) or {}).get("presets", {})
+    if name not in d:
+        raise SystemExit(f"образа «{name}» нет; есть: {', '.join(d) or 'ничего не сохранено'}")
+    key = client.list_chars()[0]["key"]
+    for k, v in sorted(d[name]["parts"].items(), key=lambda kv: int(kv[0])):
+        set_hair(client, key, int(k), int(v))
+    time.sleep(1.0)
+    now = current_parts(client, key)
+    bad = {k: (d[name]["parts"][str(k)], v) for k, v in now.items() if str(k) in d[name]["parts"] and int(d[name]["parts"][str(k)]) != v}
+    log(f"Образ «{name}» применён." + (f" Не совпало (ожидалось, стало): {bad}" if bad else ""))
+    return now
+
+
+def presets_list(path=None, log=print):
+    d = (cal.load_json(path or HAIRSTYLES, {}) or {}).get("presets", {})
+    names = catalog_names()
+    for n, v in d.items():
+        parts = ", ".join(f"{KIND_NAMES[int(k)]} {i}" + (f" ({names[KIND_CATEGORY[int(k)]][i]})" if names.get(KIND_CATEGORY[int(k)], {}).get(i) else "")
+                          for k, i in sorted(v["parts"].items(), key=lambda kv: int(kv[0])))
+        log(f"{n}: {parts}" + (f" - {v['note']}" if v.get("note") else ""))
+    if not d:
+        log("образов пока нет: python -m tools.brain.hair preset-save --name default (сохранит текущую причёску из игры)")
+    return d
 
 
 def probe(client, out_path=OUT, log=print):
@@ -395,7 +481,13 @@ def probe(client, out_path=OUT, log=print):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("action", choices=["probe", "scan", "set", "list", "rank", "top", "brows"])
+    ap.add_argument("action", choices=["probe", "scan", "set", "list", "rank", "top", "brows", "preset-save", "preset-apply", "presets"])
+    ap.add_argument("--name", default=None, help="для preset-save / preset-apply: имя образа (default, cosplay_... )")
+    ap.add_argument("--note", default=None)
+    ap.add_argument("--back", type=int, default=None, help="для preset-save: номер задней части (иначе берётся из игры)")
+    ap.add_argument("--front", type=int, default=None)
+    ap.add_argument("--side", type=int, default=None)
+    ap.add_argument("--option", type=int, default=None)
     ap.add_argument("--top", type=int, default=30, help="для rank/top: сколько лучших показать")
     ap.add_argument("--limit", type=int, default=None, help="для rank: оценить не больше N причёсок за запуск")
     ap.add_argument("--brows", default="4,7", help="для rank: шаблоны бровей для проверки")
@@ -413,12 +505,33 @@ def main(argv=None):
     if a.action == "top":
         report(a.kind, top=a.top)
         return 0
+    if a.action == "presets":
+        presets_list()
+        return 0
+    if a.action == "preset-save":
+        if not a.name:
+            raise SystemExit("preset-save: укажите имя: --name default")
+        given = {0: a.back, 1: a.front, 2: a.side, 3: a.option}
+        parts = {k: v for k, v in given.items() if v is not None}
+        if len(parts) < 4:                                   # недостающие части читаем из игры
+            try:
+                with AniClient(a.host, a.port, timeout=90) as c:
+                    cur = current_parts(c, c.list_chars()[0]["key"])
+            except ConnectionRefusedError:
+                raise SystemExit("Studio не отвечает: либо откройте её (тогда недостающие части возьмутся из игры), либо задайте все четыре: --back N --front N --side N --option N")
+            parts = {**cur, **parts}
+        preset_save(a.name, parts, note=a.note)
+        return 0
     try:
         with AniClient(a.host, a.port, timeout=90) as c:
             if a.action == "probe":
                 probe(c)
             elif a.action == "list":
                 list_hair(c)
+            elif a.action == "preset-apply":
+                if not a.name:
+                    raise SystemExit("preset-apply: укажите имя: --name default")
+                preset_apply(c, a.name)
             elif a.action == "brows":
                 if not a.only_ids:
                     raise SystemExit("brows: укажите причёски: brows --only-ids 7,59,56,3,0")

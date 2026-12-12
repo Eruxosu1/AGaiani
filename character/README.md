@@ -6,3 +6,6 @@
 Скопируйте сюда копию как `character/Main/HS2ChaF_20261125100901243_Main.png`, если хотите хранить её в репозитории (файл небольшой, ~115 КБ).
 
 Перед тем как карточка станет «официальной Ани», прогоните `tools/mohs2/audit_card.py` и запишите результат в `docs/02_STATE.md`.
+
+- `hair_catalog.json`: номера и названия причёсок игры по частям (даёт `python -m tools.brain.hair list`).
+- `hairstyles.json`: именованные образы, то есть номера четырёх частей причёски (`hair preset-save`, `hair preset-apply`).

@@ -20,6 +20,14 @@ def srv():
     s.server_close()
 
 
+@pytest.fixture(autouse=True)
+def _never_touch_the_repo_character_files(tmp_path_factory, monkeypatch):
+    """Тесты на поддельной Studio не должны писать в character/ (так в первой сборке v16 в патч попал каталог с поддельными данными)."""
+    d = tmp_path_factory.mktemp("character")
+    monkeypatch.setattr(hair, "HAIR_CATALOG", str(d / "hair_catalog.json"))
+    monkeypatch.setattr(hair, "HAIRSTYLES", str(d / "hairstyles.json"))
+
+
 @pytest.fixture()
 def fast(monkeypatch):
     monkeypatch.setattr(cal.time, "sleep", lambda s: None)
@@ -332,7 +340,7 @@ def test_hair_brows_measures_every_pattern_and_prefers_open_foreheads(srv, tmp_p
     srv.state.brow_hairs = {7, 59}                                         # у этих причёсок брови не закрыты
     lines = []
     with AniClient(port=srv.port) as c:
-        table = hair.brows(c, [1, 7, 2], kind=1, base=base, wait=0, patterns=[2, 3, 4], log=lines.append)
+        table = hair.brows(c, [1, 7, 2], kind=1, base=base, wait=0, patterns=[2, 3, 4], log=lines.append, band=hair.BROW_BAND)
     assert table[7]["strong"] == 3 and table[1]["strong"] == 0 and table[2]["strong"] == 0
     assert table[7]["max"] > 2.0 > table[1]["max"]
     assert srv.state.hair[1] == 3 and srv.state.chars[0]["blink"] is True
@@ -340,3 +348,51 @@ def test_hair_brows_measures_every_pattern_and_prefers_open_foreheads(srv, tmp_p
         assert os.path.exists(tmp_path / f"hair_brows_{h}.jpg")
     assert lines[-2].strip().startswith("7") is False and any(l.strip().startswith("7:") for l in lines)      # лучшая причёска первой в итоге
     assert os.path.exists(tmp_path / "hair" / "brows_kind1.json")
+
+
+def test_brow_band_sits_above_the_eyes_and_view_contains_forehead_and_eyes():
+    """v15 брал полосу по угаданным долям, брови в кадр не попали (0.0 % у всех причёсок). Теперь полоса строится от рамки глаз."""
+    eye_box = (42, 69, 94, 90)                                 # рамка глаз на сетке 128 с живой сцены (catalog.json)
+    b = hair.brow_band(eye_box, 128)
+    y0, y1, x0, x1 = b["band"]
+    assert y1 * 128 <= 69 + 0.11 * 21 + 1 and y0 * 128 < 69 - 20            # полоса над веками и выше их верхнего края
+    assert x0 * 128 < 42 and x1 * 128 > 94
+    vy0, vy1, _, _ = b["view"]
+    assert vy0 < y0 and vy1 * 128 > 90                                       # лист показывает лоб, брови и сами глаза
+    assert 0.0 <= vy0 and vy1 <= 1.0
+
+
+def test_hair_brows_finds_the_band_by_itself_when_not_given(srv, tmp_path, fast):
+    base = str(tmp_path)
+    cal.save_json(cal.mode_path(base), {"mode": "static_rt", "noise": 0.0})
+    lines = []
+    with AniClient(port=srv.port) as c:
+        table = hair.brows(c, [1], kind=1, base=base, wait=0, patterns=[2, 3], log=lines.append)
+    assert 1 in table and any("Область бровей найдена по глазам" in l for l in lines)
+    assert srv.state.hair[1] == 3
+
+
+def test_list_hair_writes_a_compact_catalog_and_presets_roundtrip(srv, tmp_path, monkeypatch):
+    base = str(tmp_path)
+    cat = str(tmp_path / "hair_catalog.json")
+    store = str(tmp_path / "hairstyles.json")
+    with AniClient(port=srv.port) as c:
+        hair.list_hair(c, base=base, log=lambda *a: None, catalog_path=cat)
+        d = json.load(open(cat, encoding="utf-8"))
+        assert set(d) == {"so_hair_f", "so_hair_b"} and {"id": 5001, "name": "so_hair_f 5001"} in d["so_hair_f"]
+        monkeypatch.setattr(hair, "HAIR_CATALOG", cat)
+        monkeypatch.setattr(hair, "HAIRSTYLES", store)
+        key = c.list_chars()[0]["key"]
+        lines = []
+        hair.preset_save("default", hair.current_parts(c, key), path=store, log=lines.append)
+        assert "front 3 (so_hair_f 3)" in lines[0] and "back 5 (so_hair_b 5)" in lines[0]
+        hair.set_hair(c, key, 1, 7)
+        hair.set_hair(c, key, 2, 4)
+        hair.preset_apply(c, "default", path=store, log=lambda *a: None)
+        assert hair.current_parts(c, key) == {0: 5, 1: 3, 2: 2, 3: 0}                 # образ вернул все четыре части
+        hair.preset_save("cosplay", {0: 1, 1: 5001, 2: 2, 3: 0}, path=store, note="тест", log=lambda *a: None)
+        out = []
+        hair.presets_list(path=store, log=out.append)
+        assert any(l.startswith("cosplay:") and "5001" in l and "тест" in l for l in out)
+        with pytest.raises(SystemExit):
+            hair.preset_apply(c, "нет такого", path=store, log=lambda *a: None)
