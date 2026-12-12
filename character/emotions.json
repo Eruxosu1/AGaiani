@@ -15,7 +15,7 @@
   "margin": null
  },
  "surprised": {
-  "eyebrow": 0,
+  "eyebrow": 2,
   "eyes": 11,
   "mouth": 10,
   "confidence": "manual",
@@ -23,7 +23,7 @@
   "margin": null
  },
  "thinking": {
-  "eyebrow": 0,
+  "eyebrow": 3,
   "eyes": 2,
   "mouth": 12,
   "confidence": "manual",
@@ -31,7 +31,7 @@
   "margin": null
  },
  "sad": {
-  "eyebrow": 7,
+  "eyebrow": 6,
   "eyes": 3,
   "mouth": 21,
   "confidence": "manual",
@@ -47,7 +47,7 @@
   "margin": null
  },
  "shy": {
-  "eyebrow": 0,
+  "eyebrow": 6,
   "eyes": 10,
   "mouth": 9,
   "confidence": "manual",
@@ -78,5 +78,37 @@
   "score": null,
   "margin": null,
   "look_neck": 3
+ },
+ "surprised_b": {
+  "eyebrow": 11,
+  "eyes": 11,
+  "mouth": 10,
+  "confidence": "manual",
+  "score": null,
+  "margin": null
+ },
+ "sad_b": {
+  "eyebrow": 6,
+  "eyes": 5,
+  "mouth": 12,
+  "confidence": "manual",
+  "score": null,
+  "margin": null
+ },
+ "thinking_b": {
+  "eyebrow": 15,
+  "eyes": 2,
+  "mouth": 12,
+  "confidence": "manual",
+  "score": null,
+  "margin": null
+ },
+ "shy_b": {
+  "eyebrow": 8,
+  "eyes": 10,
+  "mouth": 9,
+  "confidence": "manual",
+  "score": null,
+  "margin": null
  }
 }
