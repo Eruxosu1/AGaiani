@@ -54,22 +54,6 @@
   "score": null,
   "margin": null
  },
- "wink": {
-  "eyebrow": 0,
-  "eyes": 13,
-  "mouth": 20,
-  "confidence": "manual",
-  "score": null,
-  "margin": null
- },
- "happy_closed": {
-  "eyebrow": 0,
-  "eyes": 7,
-  "mouth": 6,
-  "confidence": "manual",
-  "score": null,
-  "margin": null
- },
  "coy": {
   "eyebrow": 0,
   "eyes": 10,
