@@ -455,3 +455,122 @@ def test_library_skips_clips_with_uncalibrated_emotion_and_shoots_calibrated(tmp
     assert rows[0][3].startswith("ждёт калибровки эмоции happy")
     assert not rows[1][3].startswith("ждёт") and rows[2][0] == "idle"
     assert any(r["cmd"] == "set_expression" and (r["eyebrow"], r["eyes"], r["mouth"]) == (1, 2, 3) for r in srv.state.history)
+
+
+# ---------------------------------------------------------------- режиссёр: схема, нормализация, сравнение моделей
+def test_script_schema_forbids_unknown_actions_emotions_and_gestures():
+    sch = director.script_schema(EMO, GEST)
+    json.dumps(sch)                                                         # сериализуется
+    kinds = {v["properties"]["do"]["enum"][0]: v for v in sch["properties"]["actions"]["items"]["anyOf"]}
+    assert set(kinds) == {"emotion", "gesture", "look", "pause"}            # do только из четырёх, не "say"
+    assert set(kinds["emotion"]["properties"]["name"]["enum"]) == set(EMO)
+    assert set(kinds["gesture"]["properties"]["name"]["enum"]) == set(GEST)
+    assert kinds["look"]["properties"]["mode"]["enum"] == list(director.LOOK_MODES)
+    assert sch["required"] == ["say", "actions"] and "t" in kinds["emotion"]["required"]
+
+
+def test_normalize_fixes_field_names_and_drops_speech_actions_but_not_unknown_names():
+    raw = {"text": "Привет!", "actions": [
+        {"type": "speak", "text": "Привет"},                                # речь в действиях: убирается
+        {"action": "Expression", "time": "0,5", "emotion": " Happy "},      # другое имя поля, строка времени, регистр
+        {"start": 1.5, "do": "animation", "gesture": "wave"}]}
+    out = director.normalize_script(raw)
+    assert out["say"] == "Привет!" and [a["do"] for a in out["actions"]] == ["emotion", "gesture"]
+    assert out["actions"][0] == {"do": "emotion", "t": 0.5, "name": "happy"} and out["actions"][1]["t"] == 1.5
+    s = director.validate_script(out, EMO, GEST)
+    assert s["actions"][1]["name"] == "wave"
+    with pytest.raises(director.ScriptError):                                # смысл не угадывается
+        director.validate_script(director.normalize_script({"say": "", "actions": [{"do": "emotion", "t": 0, "name": "excited"}]}), EMO, GEST)
+
+
+def test_director_repair_prompt_carries_the_rejection_reason_and_passes_schema():
+    seen = []
+
+    def backend(prompt, schema=None):
+        seen.append((prompt, schema))
+        if len(seen) == 1:
+            return json.dumps({"say": "Привет", "actions": [{"t": 0, "do": "emotion", "name": "excited"}]})
+        return json.dumps({"say": "Привет", "actions": [{"t": 0, "do": "emotion", "name": "happy"}]})
+    backend.wants_schema = True
+    s = director.Director(backend, EMO, GEST).plan("x")
+    assert s["actions"][0]["name"] == "happy" and len(seen) == 2
+    assert "excited" in seen[1][0] and "Прошлый ответ был отклонён" in seen[1][0]
+    assert seen[0][1]["required"] == ["say", "actions"]                      # схема передана
+    plain = []
+    director.Director(lambda p: plain.append(p) or json.dumps({"say": "", "actions": []}), EMO, GEST).plan("x")
+    assert len(plain) == 1                                                   # обычный бэкенд работает без схемы
+
+
+class _OllamaServer:
+    """Поддельная Ollama: запоминает тела запросов; reject(body) -> True даёт HTTP 400 (как у моделей без think или схемы)."""
+    def __init__(self, reject=lambda b: False, answer='{"say": "ок", "actions": []}'):
+        import http.server, threading
+        outer = self
+        self.bodies = []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                outer.bodies.append(body)
+                if reject(body):
+                    self.send_response(400); self.end_headers(); self.wfile.write(b'{"error": "unsupported"}'); return
+                data = json.dumps({"response": answer}).encode()
+                self.send_response(200); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
+        self.srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+        self.url = f"http://127.0.0.1:{self.srv.server_port}/api/generate"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+def test_ollama_backend_sends_schema_and_think_false_then_degrades_on_400():
+    sch = director.script_schema(EMO, GEST)
+    srv = _OllamaServer()
+    try:
+        assert director.ollama_backend("m", srv.url)("p", schema=sch) == '{"say": "ок", "actions": []}'
+    finally:
+        srv.close()
+    b = srv.bodies[0]
+    assert b["format"] == sch and b["think"] is False and b["options"]["temperature"] == 0.7 and b["stream"] is False
+
+    srv = _OllamaServer(reject=lambda b: "think" in b)                        # модель без поддержки think
+    try:
+        director.ollama_backend("m", srv.url)("p", schema=sch)
+    finally:
+        srv.close()
+    assert len(srv.bodies) == 2 and "think" not in srv.bodies[1] and srv.bodies[1]["format"] == sch
+
+    srv = _OllamaServer(reject=lambda b: "think" in b or isinstance(b["format"], dict))     # и без схемы
+    try:
+        director.ollama_backend("m", srv.url)("p", schema=sch)
+    finally:
+        srv.close()
+    assert len(srv.bodies) == 3 and srv.bodies[2]["format"] == "json" and "think" not in srv.bodies[2]
+
+    srv = _OllamaServer(reject=lambda b: True)                               # совсем не работает: ошибка доходит до вызывающего
+    try:
+        with pytest.raises(Exception):
+            director.ollama_backend("m", srv.url)("p")
+    finally:
+        srv.close()
+
+
+def test_director_cli_compares_models_and_survives_one_failure(capsys):
+    good = json.dumps({"say": "Привет, смотрите!", "actions": [{"t": 0, "do": "emotion", "name": "happy"}, {"t": 0.5, "do": "gesture", "name": "wave"}]})
+
+    def factory(m):
+        return (lambda p: good) if m == "good" else (lambda p: "мусор без json")
+    director.main(["событие", "--models", "good,bad"], backend_factory=factory)
+    out = capsys.readouterr().out
+    assert "=== good ===" in out and "=== bad ===" in out and "ОШИБКА" in out
+    assert "| good |" in out and "| ок |" in out and "| ошибка |" in out
+    assert "0.5  gesture  wave" in out
+
+
+def test_director_cli_prints_raw_answer_when_the_model_fails(capsys):
+    with pytest.raises(director.ScriptError):
+        director.main(["событие"], backend=lambda p: '{"say": "x", "actions": [{"t": 0, "do": "dance", "name": "x"}]}')
+    assert "Сырой ответ модели" in capsys.readouterr().out
