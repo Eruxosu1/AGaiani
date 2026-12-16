@@ -266,7 +266,7 @@ def main(argv=None, backend=None, backend_factory=None):
     from tools.brain import executor
     ap = argparse.ArgumentParser(description="Сценарий Ани от LLM (Ollama)")
     ap.add_argument("event", help="событие или текст для реакции")
-    ap.add_argument("--model", default="qwen2.5:7b")
+    ap.add_argument("--model", default="qwen3:8b", help="по живому сравнению: qwen3:8b ответил за 25 с с осмысленными действиями")
     ap.add_argument("--models", default=None, help="сравнить несколько моделей через запятую (каждая загружается в видеопамять по очереди)")
     ap.add_argument("--no-schema", action="store_true", help="не передавать JSON-схему (обычный format=json)")
     ap.add_argument("--think", action="store_true", help="разрешить «размышления» моделям qwen3 (по умолчанию выключены)")
