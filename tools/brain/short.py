@@ -79,7 +79,7 @@ def plan_clips(script, clips, lead=LEAD, tail=TAIL):
         if start >= total - 0.5:
             warnings.append(f"жест «{name}» на {a['t']} с не помещается: пропущен")
             continue
-        end = min(end, total)
+        total = max(total, round(end, 3))        # жест доигрывается целиком, ролик удлиняется
         gestures.append((start, end, name))
         cursor = end
     emo_at = sorted([(0.0 if x["t"] <= 0.001 else lead + x["t"], x["name"]) for x in script["actions"] if x["do"] == "emotion"])
@@ -147,7 +147,7 @@ def make_short(script, out, clips, title="", bg=None, size=(1080, 1920), fps=30,
     log(f"Длительность {total:.1f} с, слотов {len(slots)}:")
     for s in slots:
         log(f"  {s['start']:5.1f}-{s['end']:5.1f}  {s['clip']}{' (цикл)' if s['loop'] else ''}")
-    width = width or int(size[0] * 0.70)
+    width = width or int(size[0] * 0.90)
     own_bg = bg is not None
     tmp_bg = None
     if not own_bg:
@@ -180,7 +180,7 @@ def main(argv=None, backend=None):
     ap.add_argument("--out", default=None)
     ap.add_argument("--size", default="1080x1920")
     ap.add_argument("--fps", type=int, default=30)
-    ap.add_argument("--width", type=int, default=None, help="ширина кадра клипа Ани в пикселях (по умолчанию 70 %% ширины видео; сама Ани занимает около 40 %% ширины клипа)")
+    ap.add_argument("--width", type=int, default=None, help="ширина кадра клипа Ани в пикселях (по умолчанию 90 %% ширины видео; сама Ани занимает около 40 %% ширины клипа)")
     ap.add_argument("--pos", default="bc", help="bc (по центру внизу), bl, br, tl, tr, c")
     ap.add_argument("--library", default=LIBRARY)
     ap.add_argument("--character", default=CHARACTER)

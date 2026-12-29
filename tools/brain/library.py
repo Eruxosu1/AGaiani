@@ -12,7 +12,7 @@ import os
 
 from tools.bridge import protocol
 from tools.bridge.client import AniClient
-from tools.brain import executor, shoot
+from tools.brain import executor, hairstate, shoot
 
 ROOT = shoot.ROOT
 LIBRARY_PATH = os.path.join(ROOT, "character", "library.json")
@@ -116,6 +116,7 @@ def main(argv=None):
         common += ["--downscale", str(a.downscale)]
     only = set(a.only.split(",")) if a.only else None
     with AniClient(a.host, a.port, timeout=60, log_path=os.path.join("renders", "sessions", "library.jsonl")) as c:
+        hairstate.ensure_active(c)                # без этого клипы снимались с причёской карточки
         rows = run(c, lib["clips"], common, only, a.skip_existing)
     print("\n" + table(rows))
     out = overview(lib["clips"])

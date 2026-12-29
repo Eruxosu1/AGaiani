@@ -140,3 +140,12 @@ def test_event_goes_through_the_director_and_a_missing_library_is_explained(lib,
     with pytest.raises(SystemExit) as e:
         short.main(["--demo", "--library", str(tmp_path / "пусто"), "--out", out])
     assert "library" in str(e.value)
+
+
+def test_last_gesture_is_not_cut():
+    from tools.brain import short
+    clips = {n: {"path": n, "duration": 4.0, "loop": n.startswith("talk")} for n in ("talk_a", "talk_b", "clap")}
+    script = {"say": "а" * 52, "actions": [{"t": 3.5, "do": "gesture", "name": "clap"}]}
+    slots, total, _ = short.plan_clips(script, clips)
+    clap = next(s for s in slots if s["clip"] == "clap")
+    assert clap["end"] - clap["start"] == pytest.approx(4.0) and total >= clap["end"]
