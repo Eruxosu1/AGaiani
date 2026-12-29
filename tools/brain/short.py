@@ -180,7 +180,7 @@ def main(argv=None, backend=None):
     ap.add_argument("--out", default=None)
     ap.add_argument("--size", default="1080x1920")
     ap.add_argument("--fps", type=int, default=30)
-    ap.add_argument("--width", type=int, default=None, help="ширина кадра клипа Ани в пикселях (по умолчанию 70 % ширины видео; сама Ани занимает около 40 % ширины клипа)")
+    ap.add_argument("--width", type=int, default=None, help="ширина кадра клипа Ани в пикселях (по умолчанию 70 %% ширины видео; сама Ани занимает около 40 %% ширины клипа)")
     ap.add_argument("--pos", default="bc", help="bc (по центру внизу), bl, br, tl, tr, c")
     ap.add_argument("--library", default=LIBRARY)
     ap.add_argument("--character", default=CHARACTER)
